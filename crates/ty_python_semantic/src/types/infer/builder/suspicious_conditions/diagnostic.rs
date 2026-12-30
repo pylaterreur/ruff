@@ -1605,7 +1605,9 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
 /// Return the first "nontrivial" statement in `suite`, if any.
 ///
 /// See [`is_trivial_statement`] for the definition of a trivial statement.
-fn first_nontrivial_statement(suite: &[ast::Stmt]) -> Option<&ast::Stmt> {
+pub(in crate::types::infer::builder) fn first_nontrivial_statement(
+    suite: &[ast::Stmt],
+) -> Option<&ast::Stmt> {
     suite.iter().find(|stmt| !is_trivial_statement(stmt))
 }
 

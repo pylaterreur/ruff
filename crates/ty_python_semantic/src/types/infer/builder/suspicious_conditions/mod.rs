@@ -56,8 +56,10 @@ mod exemptions;
 
 use bitflags::bitflags;
 use ruff_python_ast::{
-    self as ast,
+    self as ast, AnyNodeRef,
+    find_node::covering_node,
     helpers::any_over_expr,
+    traversal,
     visitor::{Visitor, walk_expr},
 };
 use ruff_text_size::Ranged;
@@ -80,6 +82,9 @@ use crate::{
 };
 
 use self::exemptions::RedundantConditionContext;
+
+pub(super) use self::diagnostic::first_nontrivial_statement;
+pub(super) use self::exemptions::is_special_cased_condition_expression;
 
 /// Classification of a boolean test.
 ///
@@ -653,6 +658,83 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                 }
                 _ => continue,
             }
+        }
+    }
+
+    /// Whether a redundant-condition rule reports why `test` always has the same outcome.
+    ///
+    /// `test` is all or part of the condition of an `if`, `while`, or `assert` statement or of a
+    /// `match` guard. Rules that report a consequence of that outcome can use this method to avoid
+    /// reporting the same mistake twice. An ignore comment on the condition makes no difference,
+    /// so that adding one does not cause another rule to report the mistake instead.
+    pub(super) fn is_outcome_reported_as_redundant(&self, test: &ast::Expr) -> bool {
+        if !self.should_check_redundant_conditions() {
+            return false;
+        }
+        let Some((condition, context)) = self.condition_containing(test) else {
+            return false;
+        };
+        let test = self.boolean_test(test, ExpressionContext::Condition);
+        let condition = self.boolean_test(condition, ExpressionContext::Condition);
+        self.redundant_conditions(condition, context)
+            .iter()
+            .any(|reported| {
+                let reported_range = reported.expression.range();
+                reported_range.contains_range(test.expression.range())
+                    || !test.truthiness_implied_by(reported).is_ambiguous()
+            })
+    }
+
+    /// Find the condition that contains `test`, and the context in which
+    /// [`Self::check_suite_for_redundant_conditions`] checks that condition.
+    fn condition_containing(
+        &self,
+        test: &ast::Expr,
+    ) -> Option<(&ast::Expr, RedundantConditionContext)> {
+        let node = covering_node(self.module().syntax().into(), test.range());
+        let mut ancestors = node.ancestors();
+        let statement = ancestors.find(|node| node.is_statement())?;
+        let contains_test = |condition: &ast::Expr| condition.range().contains_range(test.range());
+
+        match statement {
+            AnyNodeRef::StmtIf(if_statement) => {
+                let ast::StmtIf {
+                    test,
+                    body,
+                    elif_else_clauses,
+                    ..
+                } = if_statement;
+                let (index, (condition, body)) =
+                    std::iter::once((&**test, body.as_slice()))
+                        .chain(elif_else_clauses.iter().map_while(|clause| {
+                            Some((clause.test.as_ref()?, clause.body.as_slice()))
+                        }))
+                        .enumerate()
+                        .find(|(_, (condition, _))| contains_test(condition))?;
+                let following_statements = ancestors
+                    .find_map(|parent| traversal::suite(statement, parent))
+                    .map(|suite| suite.next_siblings())
+                    .unwrap_or_default();
+                let context = RedundantConditionContext::for_if_statement(
+                    self,
+                    body,
+                    &elif_else_clauses[index..],
+                    following_statements,
+                );
+                Some((condition, context))
+            }
+            AnyNodeRef::StmtAssert(ast::StmtAssert { test, .. }) => {
+                Some((test, RedundantConditionContext::Assertion))
+            }
+            AnyNodeRef::StmtWhile(ast::StmtWhile { test, .. }) => {
+                Some((test, RedundantConditionContext::Standalone))
+            }
+            AnyNodeRef::StmtMatch(ast::StmtMatch { cases, .. }) => cases
+                .iter()
+                .filter_map(|case| case.guard.as_deref())
+                .find(|guard| contains_test(guard))
+                .map(|guard| (guard, RedundantConditionContext::Standalone)),
+            _ => None,
         }
     }
 
@@ -1253,16 +1335,22 @@ impl<'ast> Visitor<'ast> for SubexpressionChecker<'_, 'ast, '_> {
 
 /// Which exits are accepted when checking the final statement of a suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SuiteExitKind {
+pub(super) enum SuiteExitKind {
     /// Accept any return, break, or continue statement, as well as defensive exits.
     Any,
     /// Only accept exits that can indicate a defensive runtime check.
     Defensive,
+    /// Accept the same exits as [`Self::Defensive`], in a suite that is known to be unreachable.
+    ///
+    /// Names in such a suite are inferred as `Never`, which would make most calls and returned
+    /// values look like defensive exits. Determine what a call does from the definition of the
+    /// function instead, and only accept `return NotImplemented` itself.
+    DefensiveInUnreachableCode,
 }
 
 /// Return `true` if `suite` ends in an exit recognized by the redundant-condition heuristic.
 ///
-/// Both kinds of exit accept the following final statements:
+/// All kinds of exit accept the following final statements:
 /// - a `raise` statement
 /// - a potentially failing assertion
 /// - a call returning `Never`, including an awaited call
@@ -1270,11 +1358,11 @@ enum SuiteExitKind {
 ///   `if`/`elif`/`else` ends in a recognized exit of the requested kind.
 ///
 /// [`SuiteExitKind::Any`] also accepts every `return`, `break`, and `continue` statement, while
-/// [`SuiteExitKind::Defensive`] only accepts `return NotImplemented`.
+/// the other kinds only accept `return NotImplemented`.
 ///
 /// Potentially failing assertions count as exits even when they might succeed. This heuristic
 /// prioritises avoiding false positives on intentional runtime checks.
-fn suite_ends_with_exit(
+pub(super) fn suite_ends_with_exit(
     builder: &TypeInferenceBuilder<'_, '_>,
     suite: &[ast::Stmt],
     kind: SuiteExitKind,
@@ -1297,6 +1385,9 @@ fn suite_ends_with_exit(
                     StatementCall::from_expression(value) =>
             {
                 let callable_type = builder.expression_type(&call.func);
+                if kind == SuiteExitKind::DefensiveInUnreachableCode && callable_type.is_never() {
+                    return builder.is_unreachable_callee_terminal(&call.func, is_await);
+                }
                 // In a statically unreachable branch, even an ordinary callable can have type
                 // `Never`. Preserve the exemption in that case to avoid false positives on
                 // defensive checks made unreachable by type annotations.
@@ -1308,17 +1399,25 @@ fn suite_ends_with_exit(
             }
             ast::Stmt::Return(ast::StmtReturn { value, .. }) => match kind {
                 SuiteExitKind::Any => true,
-                SuiteExitKind::Defensive => value.as_ref().is_some_and(|expr| {
-                    // Known limitation: `Any`, `Unknown`, and `Never` are also assignable to
-                    // `NotImplementedType`, so an ordinary return *can* suppress a diagnostic here.
-                    // We prioritise minimising false positives over minimising false negatives
-                    // when recognizing potentially deliberate defensive checks.
-                    builder.expression_type(expr).is_assignable_to(
-                        db,
-                        env,
-                        KnownClass::NotImplementedType.to_instance(db, env),
-                    )
-                }),
+                SuiteExitKind::DefensiveInUnreachableCode
+                    if let Some(expr) = value
+                        && builder.expression_type(expr).is_never() =>
+                {
+                    false
+                }
+                SuiteExitKind::Defensive | SuiteExitKind::DefensiveInUnreachableCode => {
+                    value.as_ref().is_some_and(|expr| {
+                        // Known limitation: `Any`, `Unknown`, and `Never` are also assignable to
+                        // `NotImplementedType`, so an ordinary return *can* suppress a diagnostic
+                        // here. We prioritise minimising false positives over minimising false
+                        // negatives when recognizing potentially deliberate defensive checks.
+                        builder.expression_type(expr).is_assignable_to(
+                            db,
+                            env,
+                            KnownClass::NotImplementedType.to_instance(db, env),
+                        )
+                    })
+                }
             },
             ast::Stmt::If(ast::StmtIf {
                 body,

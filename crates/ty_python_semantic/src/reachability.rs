@@ -2271,6 +2271,38 @@ pub(crate) fn evaluate_reachability(
         .evaluate(db, use_def.predicates(), reachability)
 }
 
+/// Returns the predicate that rules out the last path to code with the given `reachability`,
+/// together with its outcome.
+///
+/// Returns `None` if the code could be reached if the predicates selected by `is_undetermined` had
+/// another outcome. Predicates without a possible outcome are treated in the same way. In
+/// unreachable code, names are inferred as `Never`, so a test there says nothing about why that
+/// code is unreachable.
+pub(crate) fn unreachability_cause<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    use_def: &UseDefMap<'db>,
+    mut reachability: ScopedReachabilityConstraintId,
+    mut is_undetermined: impl FnMut(ScopedPredicateId) -> bool,
+) -> Option<(ScopedPredicateId, Truthiness)> {
+    let mut cause = None;
+    loop {
+        if let Some(reachability) = terminal_reachability(reachability) {
+            return cause.filter(|_| reachability.is_always_false());
+        }
+        let node = use_def
+            .reachability_constraints()
+            .get_interior_node(reachability);
+        let outcome = analyze_single(db, env, &use_def.predicates()[node.atom()]);
+        reachability = match outcome {
+            Truthiness::AlwaysTrue if !is_undetermined(node.atom()) => node.if_true(),
+            Truthiness::AlwaysFalse if !is_undetermined(node.atom()) => node.if_false(),
+            _ => node.if_ambiguous(),
+        };
+        cause = Some((node.atom(), outcome));
+    }
+}
+
 /// Returns the predicate outcomes required for normal module exit, indexed by predicate ID.
 ///
 /// The decision diagram tests predicates in descending ID order. Keep the next node on each

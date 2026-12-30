@@ -441,6 +441,21 @@ impl<'db, 'ast> InferContext<'db, 'ast> {
         Some(builder)
     }
 
+    /// Start a diagnostic about unreachable code at `ranged`.
+    ///
+    /// Checking the reachability of `ranged` would always discard the diagnostic, so check
+    /// `origin` instead: the reachable statement that leads to the unreachable code. Ignore
+    /// comments still apply at `ranged`.
+    pub(super) fn report_unreachable_code(
+        &self,
+        lint: LintEnabled,
+        origin: impl Ranged,
+        ranged: impl Ranged,
+    ) -> Option<LintDiagnosticGuardBuilder<'_, 'db>> {
+        let builder = self.lints.report_enabled_lint(lint, ranged.range())?;
+        self.is_range_reachable(origin.range()).then_some(builder)
+    }
+
     /// Optionally return a builder for a diagnostic guard.
     ///
     /// This only returns a builder if the current context allows a diagnostic

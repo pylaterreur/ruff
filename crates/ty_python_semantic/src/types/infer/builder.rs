@@ -200,6 +200,7 @@ mod type_form;
 mod typed_dict;
 mod typeguard;
 mod typevar;
+mod unreachable_by_inference;
 
 use super::comparisons;
 
@@ -2359,6 +2360,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         } else {
             self.infer_body(suite);
         }
+        self.check_scope_for_unreachable_code(suite);
     }
 
     fn infer_body(&mut self, suite: &[ast::Stmt]) {
