@@ -90,3 +90,49 @@ first = second = lambda value=(named := 1): value
 
 reveal_type(named)  # revealed: Literal[1]
 ```
+
+## Diagnostics in shared values
+
+Every target infers the shared value again with its own type context, but a mistake in that value is
+still a single mistake.
+
+```py
+class C:
+    x: int
+    y: int
+
+def f(x: int) -> int:
+    return x
+
+def g(c: C, items: list[int]):
+    # TODO: should be a single error
+    # error: [invalid-argument-type]
+    # error: [invalid-argument-type]
+    # error: [invalid-argument-type]
+    first = second = third = f("names")
+    # TODO: should be a single error
+    # error: [invalid-argument-type]
+    # error: [invalid-argument-type]
+    c.x = items[0] = f("attribute and subscript")
+    # TODO: should be a single error
+    # error: [invalid-argument-type]
+    # error: [invalid-argument-type]
+    (head, *rest) = c.y = f("unpacking")  # error: [not-iterable]
+```
+
+Diagnostics that depend on the target are reported for each target, even if only the declaration
+they refer to is different.
+
+```py
+integers: list[int]
+strings: list[str]
+# error: [invalid-assignment] "Object of type `list[bytes]` is not assignable to `list[int]`"
+# error: [invalid-assignment] "Object of type `list[bytes]` is not assignable to `list[str]`"
+integers = strings = [b""]
+
+a: int
+b: int
+# error: [invalid-assignment]
+# error: [invalid-assignment]
+a = b = "not an integer"
+```
