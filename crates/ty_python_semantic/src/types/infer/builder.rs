@@ -3166,6 +3166,8 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             }
         }
 
+        let previous_diagnostics = self.context.diagnostic_count();
+
         for target in targets {
             if let Some(unpack) = self.index.try_unpack(target) {
                 let inference =
@@ -3182,6 +3184,13 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                     inference.expression_type(value.as_ref())
                 });
             }
+        }
+
+        // Each target infers the shared value with its own type context. A diagnostic in the
+        // value is only worth repeating if it differs between the targets.
+        if targets.len() > 1 {
+            self.context
+                .deduplicate_diagnostics_from(previous_diagnostics);
         }
     }
 

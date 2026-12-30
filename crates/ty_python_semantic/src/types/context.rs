@@ -283,6 +283,15 @@ impl<'db, 'ast> InferContext<'db, 'ast> {
         self.lints.has_diagnostics()
     }
 
+    pub(super) fn diagnostic_count(&self) -> usize {
+        self.lints.diagnostic_count()
+    }
+
+    /// Keep only the first of any identical diagnostics added after the first `start` ones.
+    pub(super) fn deduplicate_diagnostics_from(&mut self, start: usize) {
+        self.lints.deduplicate_diagnostics_from(start);
+    }
+
     /// Records a reachable failed call even when its diagnostic is suppressed. A recovery type
     /// does not establish that speculative inference succeeded.
     pub(super) fn mark_failed_call(&self, call: impl Ranged) {

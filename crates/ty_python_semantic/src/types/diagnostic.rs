@@ -1946,6 +1946,14 @@ impl TypeCheckDiagnostics {
         self.diagnostics.extend(diagnostics);
     }
 
+    /// Keep only the first of any identical diagnostics added after the first `start` ones.
+    pub(crate) fn deduplicate_from(&mut self, start: usize) {
+        if self.diagnostics.len() > start + 1 {
+            let added = self.diagnostics.split_off(start);
+            self.diagnostics.extend(added.into_iter().unique());
+        }
+    }
+
     pub(crate) fn mark_used(&mut self, suppression_id: FileSuppressionId) {
         self.used_suppressions.insert(suppression_id);
     }
@@ -1969,6 +1977,10 @@ impl TypeCheckDiagnostics {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.diagnostics.is_empty() && self.used_suppressions.is_empty()
+    }
+
+    pub(crate) fn diagnostic_count(&self) -> usize {
+        self.diagnostics.len()
     }
 
     fn iter(&self) -> std::slice::Iter<'_, Diagnostic> {

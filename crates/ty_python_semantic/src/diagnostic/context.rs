@@ -162,6 +162,14 @@ impl<'db> LintContext<'db> {
         self.diagnostics.get_mut().extend_diagnostics(diagnostics);
     }
 
+    pub(crate) fn diagnostic_count(&self) -> usize {
+        self.diagnostics.borrow().diagnostic_count()
+    }
+
+    pub(crate) fn deduplicate_diagnostics_from(&mut self, start: usize) {
+        self.diagnostics.get_mut().deduplicate_from(start);
+    }
+
     pub(crate) fn finish(self) -> TypeCheckDiagnostics {
         self.diagnostics.into_inner()
     }

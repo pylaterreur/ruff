@@ -105,17 +105,10 @@ def f(x: int) -> int:
     return x
 
 def g(c: C, items: list[int]):
-    # TODO: should be a single error
-    # error: [invalid-argument-type]
-    # error: [invalid-argument-type]
     # error: [invalid-argument-type]
     first = second = third = f("names")
-    # TODO: should be a single error
-    # error: [invalid-argument-type]
     # error: [invalid-argument-type]
     c.x = items[0] = f("attribute and subscript")
-    # TODO: should be a single error
-    # error: [invalid-argument-type]
     # error: [invalid-argument-type]
     (head, *rest) = c.y = f("unpacking")  # error: [not-iterable]
 ```
