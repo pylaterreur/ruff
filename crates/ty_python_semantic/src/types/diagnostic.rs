@@ -222,6 +222,7 @@ pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&UNSUPPORTED_BASE);
     registry.register_lint(&UNSUPPORTED_DYNAMIC_BASE);
     registry.register_lint(&UNSUPPORTED_OPERATOR);
+    registry.register_lint(&UNTYPED_CALL);
     registry.register_lint(&UNUSED_COROUTINE);
     registry.register_alias(LintName::of("unused-awaitable"), &UNUSED_COROUTINE);
     registry.register_lint(&ZERO_STEPSIZE_IN_SLICE);
@@ -1448,6 +1449,15 @@ declare_lint! {
         summary: "detects binary, unary, or comparison expressions where the operands don't support the operator",
         status: LintStatus::stable("0.0.1-alpha.1"),
         default_level: Level::Error,
+    }
+}
+
+declare_lint! {
+    #[doc = include_str!("../../resources/lint_docs/untyped-call.md")]
+    pub(crate) static UNTYPED_CALL = {
+        summary: "detects calls to functions without type annotations",
+        status: LintStatus::stable("1.6.0"),
+        default_level: Level::Ignore,
     }
 }
 
@@ -4401,6 +4411,26 @@ pub(crate) fn report_call_to_abstract_method(
     );
     diag.annotate(
         Annotation::secondary(span).message(format_args!("Method `{name}` defined here")),
+    );
+}
+
+pub(super) fn report_untyped_call<'db>(
+    context: &InferContext<'db, '_>,
+    lint: LintEnabled,
+    call: &ast::ExprCall,
+    function: OverloadLiteral<'db>,
+) {
+    let Some(builder) = context.report_enabled_lint(lint, call) else {
+        return;
+    };
+    let db = context.db();
+    let description = CallableDescription::from_overload(db, function);
+    let name = description.name();
+    let kind = description.kind().unwrap_or("function");
+    let mut diagnostic = builder.into_diagnostic(format_args!("Call to untyped {kind} `{name}`"));
+    diagnostic.annotate(
+        Annotation::secondary(function.spans(db).signature)
+            .message(format_args!("`{name}` has no type annotations")),
     );
 }
 

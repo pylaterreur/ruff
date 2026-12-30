@@ -79,8 +79,8 @@ use crate::types::diagnostic::{
     MISMATCHED_NEWTYPE_NAME, MISMATCHED_SENTINEL_NAME, MISMATCHED_TYPE_ALIAS_NAME,
     MISSING_ATTRIBUTE, MISSING_UNION_ATTRIBUTE, NON_EXHAUSTIVE_MATCH, NOT_CALLABLE,
     POSSIBLY_MISSING_IMPLICIT_CALL, POSSIBLY_MISSING_SUBMODULE, UNRESOLVED_GLOBAL,
-    UNRESOLVED_REFERENCE, UNSOUND_ASSIGNMENT, UNSOUND_YIELD, UNSUPPORTED_OPERATOR, YieldKind,
-    add_mismatched_name_fix, autofix_with_notimplementederror,
+    UNRESOLVED_REFERENCE, UNSOUND_ASSIGNMENT, UNSOUND_YIELD, UNSUPPORTED_OPERATOR, UNTYPED_CALL,
+    YieldKind, add_mismatched_name_fix, autofix_with_notimplementederror,
     hint_if_stdlib_attribute_exists_on_other_versions,
     report_attempted_instantiation_of_abstract_class, report_attempted_protocol_instantiation,
     report_bad_dunder_delattr_call, report_bad_dunder_delete_call, report_call_to_abstract_method,
@@ -95,7 +95,7 @@ use crate::types::diagnostic::{
     report_possibly_missing_attribute, report_possibly_unresolved_reference,
     report_too_many_positional_patterns_for_class_pattern, report_undefined_reveal,
     report_unsound_assignment, report_unsound_yield, report_unsupported_augmented_assignment,
-    report_unsupported_comparison,
+    report_unsupported_comparison, report_untyped_call,
 };
 use crate::types::dict::dict_literal_key_value_types;
 use crate::types::display::scope_name_components;
@@ -9928,6 +9928,12 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 .deprecated_functions(db)
                 .map(|(_, function)| function),
         );
+
+        if let Some(lint) = self.context.enabled_lint(&UNTYPED_CALL)
+            && let Some(function) = bindings.untyped_function(db, env)
+        {
+            report_untyped_call(&self.context, lint, call_expression, function);
+        }
 
         if let Some(class) = class {
             pydantic::report_discarded_extra_arguments(&self.context, class, arguments, &bindings);

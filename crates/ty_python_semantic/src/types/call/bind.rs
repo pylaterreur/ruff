@@ -64,7 +64,9 @@ use crate::types::generics::{
     ApplySpecialization, GenericContext, Specialization, SpecializationBuilder,
     SpecializationError, TypeVarInference, TypeVarInferenceSolutions, walk_specialization_types,
 };
-use crate::types::infer::{ExpectedTypeUse, TypeContextKind, original_class_type};
+use crate::types::infer::{
+    ExpectedTypeUse, TypeContextKind, infer_definition_types, original_class_type,
+};
 use crate::types::known_instance::{
     FieldInstance, InternedConstraintSetSolution, MethodWrapper, MethodWrapperKind,
 };
@@ -470,6 +472,24 @@ impl<'db> CallableItem<'db> {
 
     fn is_callable(&self) -> bool {
         self.callable().is_callable()
+    }
+
+    fn is_dynamic(&self) -> bool {
+        matches!(self, CallableItem::Regular(binding) if binding.callable_type.is_dynamic())
+    }
+
+    fn untyped_function(
+        &self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Option<OverloadLiteral<'db>> {
+        match self
+            .as_constructor()
+            .and_then(ConstructorBinding::downstream_constructor)
+        {
+            Some(downstream) => downstream.untyped_function(db, env),
+            None => self.callable().untyped_function(db, env),
+        }
     }
 
     /// Returns the possible reduced callables for this item, one per distinct stored argument case.
@@ -1306,6 +1326,40 @@ impl<'db> Bindings<'db> {
             .filter_map(move |(callable, function)| {
                 (function.is_overload(db) || callable.is_implicitly_invoked).then_some(function)
             })
+    }
+
+    /// Returns an unannotated function that this call can invoke, if ty knows too little about it
+    /// to check the call.
+    ///
+    /// A union needs only one alternative without annotations. In an intersection, every member has
+    /// to lack them, because one annotated member is enough to check the call. This ignores dynamic
+    /// members: `Unknown & (bound method C.m)` isn't more typed than `C.m`.
+    ///
+    /// The last method in a chain of constructor methods decides. Earlier methods often accept any
+    /// arguments and leave it to the next one to validate them:
+    ///
+    /// ```python
+    /// class C:
+    ///     def __new__(cls, *args, **kwargs):
+    ///         return super().__new__(cls)
+    ///
+    ///     def __init__(self, x: int) -> None: ...
+    ///
+    /// C(1)  # The annotations of `__init__` apply to the call.
+    /// ```
+    pub(crate) fn untyped_function(
+        &self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Option<OverloadLiteral<'db>> {
+        self.elements.iter().find_map(|element| {
+            let mut untyped = None;
+            for item in element.items().filter(|item| !item.is_dynamic()) {
+                let function = item.untyped_function(db, env)?;
+                untyped.get_or_insert(function);
+            }
+            untyped
+        })
     }
 
     /// Returns an iterator over all `CallableBinding`s, flattening the two-level structure.
@@ -5411,6 +5465,43 @@ impl<'db> CallableBinding<'db> {
             selected.extend(self.directly_selected_overloads().map(|(index, _)| index));
         }
         Either::Right(selected.into_iter().filter_map(source_overload))
+    }
+
+    /// Returns the called function if it has no annotations, unless ty knows the types of its
+    /// parameters and its result anyway.
+    fn untyped_function(
+        &self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Option<OverloadLiteral<'db>> {
+        let (_, overload) = self.matching_overloads().next()?;
+        let signature = &overload.signature;
+        let definition = signature.definition()?;
+        // Look for annotations in the function's own signature. In the signature of the call,
+        // `*args: P.args` can already be replaced with parameters that have no annotations.
+        let function = infer_definition_types(db, definition).function_type(definition)?;
+        if function.has_explicit_return_annotation(db)
+            || function
+                .signature(db)
+                .iter()
+                .flat_map(Signature::parameters)
+                .any(Parameter::should_annotation_be_displayed)
+        {
+            return None;
+        }
+
+        let knows_parameters = signature
+            .parameters()
+            .iter()
+            .all(|parameter| parameter.argument_context_type().is_some());
+        let knows_result = overload.constructor_context.is_some()
+            || function.name(db) == "__init__"
+            || !any_over_type(db, env, overload.return_type(), false, |ty| ty.is_unknown());
+        if knows_parameters && knows_result {
+            return None;
+        }
+
+        Some(function.literal(db).last_definition)
     }
 
     /// Returns the overload which call arguments should be inferred against, if every overload is

@@ -396,6 +396,8 @@ fn mdtest_rule_selection(rules: Option<&Rules>, required_rule: Option<&str>) -> 
         "redundant-condition-strict",
         // This opt-in rule would report diagnostics on many unrelated match tests.
         "non-exhaustive-match",
+        // Many tests call unannotated functions to exercise inference or to keep examples short.
+        "untyped-call",
     ];
 
     let registry = mdtest_lint_registry();
