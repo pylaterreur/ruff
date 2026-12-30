@@ -156,6 +156,29 @@ pub(crate) fn package_directories<'db>(
     directories
 }
 
+/// Returns whether `module`, a module in `site-packages` that isn't a stub, has neither a `py.typed`
+/// file nor stubs that take precedence over it.
+///
+/// The `py.typed` file can be in the module's package or in any parent package below
+/// `site-packages`. Namespace packages return `false` because the file belongs in their submodules.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn lacks_type_information<'db>(db: &'db dyn Db, module: Module<'db>) -> bool {
+    let resolver_environment = module.resolver_environment(db);
+    let name = module.name(db);
+    let mode = ModuleResolveMode::Typing;
+    let context = ResolverContext::new(db, resolver_environment, mode);
+
+    let Some(candidate) = resolve_name(db, resolver_environment, name, mode)
+        .and_then(|candidates| candidates.into_iter().next())
+    else {
+        return false;
+    };
+
+    candidate.py_typed == PyTyped::Untyped
+        && !candidate.is_any_namespace_package(&context)
+        && candidate.into_module(db, resolver_environment, name) == module
+}
+
 /// Resolves a module name to a module (stubs not allowed).
 pub fn resolve_real_module<'db>(
     db: &'db dyn Db,
@@ -3128,6 +3151,21 @@ mod tests {
         assert_eq!(&src.join("foo.py"), foo_module.file(&db).unwrap().path(&db));
 
         Ok(())
+    }
+
+    #[test]
+    fn runtime_module_with_stubs_has_type_information() {
+        let TestCase { db, .. } = TestCaseBuilder::new()
+            .with_site_packages_files(&[
+                ("package/__init__.py", ""),
+                ("package-stubs/__init__.pyi", ""),
+            ])
+            .build();
+
+        let runtime_module =
+            resolve_real_module_confident(&db, &ModuleName::new_static("package").unwrap())
+                .expect("module to resolve");
+        assert!(!runtime_module.is_untyped_third_party(&db));
     }
 
     #[test]

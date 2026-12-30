@@ -132,6 +132,22 @@ impl<'db> Module<'db> {
             )
     }
 
+    /// Returns whether this module was installed by a third-party package that doesn't declare type
+    /// information.
+    ///
+    /// Packages declare type information with a [`py.typed` file][spec] or with stubs. Namespace
+    /// packages return `false` because each of their submodules can come from a different package.
+    ///
+    /// Editable installs aren't considered third-party.
+    ///
+    /// [spec]: https://typing.python.org/en/latest/spec/distributing.html#packaging-type-information
+    pub fn is_untyped_third_party(self, db: &'db dyn Db) -> bool {
+        self.search_path(db)
+            .is_some_and(SearchPath::is_site_packages)
+            && self.file(db).is_some_and(|file| !file.is_stub(db))
+            && resolve::lacks_type_information(db, self)
+    }
+
     /// Determine whether this module is a single-file module or a package
     pub fn kind(self, db: &'db dyn Database) -> ModuleKind {
         match self {

@@ -119,7 +119,6 @@ impl ModulePath {
         // reading its marker from disk again for every module resolution.
         let py_typed_contents = source_text(resolver.db, py_typed_file);
         // If we fail to read it let's say that's like it doesn't exist
-        // (right now the difference between Untyped and Full is academic)
         if py_typed_contents.read_error().is_some() {
             return PyTyped::Untyped;
         }

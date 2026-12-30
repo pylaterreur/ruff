@@ -1708,6 +1708,42 @@ fn project_builtins_follow_file_creation_and_removal() -> anyhow::Result<()> {
 }
 
 #[test]
+fn untyped_import_follows_type_information_changes() -> anyhow::Result<()> {
+    let registry = crate::default_lint_registry();
+    let mut rules = RuleSelection::from_registry(registry);
+    rules.enable(
+        registry.get("untyped-import")?,
+        Severity::Warning,
+        LintSource::File,
+    );
+
+    let main = "/src/main.py";
+    let mut db = TestDbBuilder::new()
+        .with_third_party_packages()
+        .with_rule_selection(rules)
+        .with_file(main, "import package")
+        .with_file(
+            "/.venv/lib/python3.13/site-packages/package/__init__.py",
+            "",
+        )
+        .build()?;
+
+    let untyped = &["Module `package` has no type stubs or `py.typed` marker"];
+    assert_file_diagnostics(&db, main, untyped);
+
+    for type_information in [
+        "/.venv/lib/python3.13/site-packages/package/py.typed",
+        "/.venv/lib/python3.13/site-packages/package-stubs/__init__.pyi",
+    ] {
+        db.write_file(type_information, "")?;
+        assert_file_diagnostics(&db, main, &[]);
+        db.remove_file(type_information)?;
+        assert_file_diagnostics(&db, main, untyped);
+    }
+    Ok(())
+}
+
+#[test]
 fn editing_synthetic_bindings_updates_importers() -> anyhow::Result<()> {
     let mut db = setup_db();
     db.write_file("/src/main.py", "from dependency import value")?;

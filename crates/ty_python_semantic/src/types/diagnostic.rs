@@ -222,6 +222,7 @@ pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&UNSUPPORTED_BASE);
     registry.register_lint(&UNSUPPORTED_DYNAMIC_BASE);
     registry.register_lint(&UNSUPPORTED_OPERATOR);
+    registry.register_lint(&UNTYPED_IMPORT);
     registry.register_lint(&UNUSED_COROUTINE);
     registry.register_alias(LintName::of("unused-awaitable"), &UNUSED_COROUTINE);
     registry.register_lint(&ZERO_STEPSIZE_IN_SLICE);
@@ -1429,6 +1430,19 @@ declare_lint! {
     pub(crate) static MISSING_DIRECT_DEPENDENCY = {
         summary: "detects imports of dependencies that are not declared directly",
         status: LintStatus::preview("0.0.76"),
+        default_level: Level::Ignore,
+    }
+}
+
+declare_lint! {
+    #[allow(
+        rustdoc::invalid_codeblock_attributes,
+        reason = "`data-mdtest` is an mdtest-specific code-block attribute"
+    )]
+    #[doc = include_str!("../../resources/lint_docs/untyped-import.md")]
+    pub(crate) static UNTYPED_IMPORT = {
+        summary: "detects imports of third-party modules without type information",
+        status: LintStatus::stable("1.6.0"),
         default_level: Level::Ignore,
     }
 }

@@ -5,7 +5,7 @@ use ty_module_resolver::{
 };
 
 use crate::{
-    TypeQualifiers, add_inferred_python_version_hint_to_diagnostic,
+    Db, TypeQualifiers, add_inferred_python_version_hint_to_diagnostic,
     dependency::{DependencyProjectKind, missing_direct_dependency},
     diagnostic::LintEnabled,
     place::{
@@ -14,10 +14,11 @@ use crate::{
     },
     reachability::evaluate_reachability_with_cache,
     types::{
-        DeclaredType, ModuleLiteralType, ModuleMemberLookup, Type,
+        DeclaredType, ModuleLiteralType, ModuleMemberLookup, Type, binding_type,
         diagnostic::{
             IMPORT_NOT_FOUND, MISSING_DIRECT_DEPENDENCY, MISSING_MODULE_MEMBER,
-            POSSIBLY_MISSING_IMPORT, hint_if_stdlib_attribute_exists_on_other_versions,
+            POSSIBLY_MISSING_IMPORT, UNTYPED_IMPORT,
+            hint_if_stdlib_attribute_exists_on_other_versions,
             hint_if_stdlib_submodule_exists_on_other_versions,
         },
         infer::TypeInferenceBuilder,
@@ -122,6 +123,61 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 "See https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies"
             }
         });
+    }
+
+    /// Reports a `from module import ...` statement that imports names from untyped third-party
+    /// modules.
+    ///
+    /// If `module` is untyped, a single diagnostic covers all imported names. Otherwise, each
+    /// untyped submodule has its own diagnostic.
+    fn check_untyped_import_from(
+        &self,
+        lint: LintEnabled,
+        import: &ast::StmtImportFrom,
+        module: Module<'db>,
+        module_range: TextRange,
+    ) {
+        let db = self.db();
+        let replacements = &self.settings().replace_imports_with_any;
+        if replacements.matches(module.name(db)).is_include() {
+            return;
+        }
+
+        for alias in &import.names {
+            let provider = if &alias.name == "*" {
+                module
+            } else {
+                let ty = binding_type(db, self.index.expect_single_definition(db, alias));
+                if self.is_replaced_submodule(module, &alias.name, ty) {
+                    continue;
+                }
+                imported_submodule(db, module, &alias.name, ty).unwrap_or(module)
+            };
+
+            if !provider.is_untyped_third_party(db) {
+                continue;
+            }
+            if module.is_untyped_third_party(db) {
+                self.report_untyped_import(lint, module, module_range);
+                return;
+            }
+            self.report_untyped_import(lint, provider, alias.range());
+        }
+    }
+
+    fn report_untyped_import(&self, lint: LintEnabled, module: Module<'db>, range: TextRange) {
+        let Some(builder) = self.context.report_enabled_lint(lint, range) else {
+            return;
+        };
+
+        let name = module.name(self.db());
+        let mut diagnostic = builder.into_diagnostic(format_args!(
+            "Module `{name}` has no type stubs or `py.typed` marker"
+        ));
+        diagnostic.info("ty infers its types from the source code of the installed package");
+        diagnostic.help(format_args!(
+            "Install type stubs for `{name}` if they are available"
+        ));
     }
 
     fn report_import_not_found(
@@ -286,10 +342,16 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             return;
         };
 
-        if let Type::ModuleLiteral(module) = full_module_ty
-            && let Some(lint) = self.context.enabled_lint(&MISSING_DIRECT_DEPENDENCY)
-        {
-            self.check_direct_dependency(lint, module.module(self.db()), alias.range());
+        if let Type::ModuleLiteral(module) = full_module_ty {
+            let module = module.module(self.db());
+            if let Some(lint) = self.context.enabled_lint(&MISSING_DIRECT_DEPENDENCY) {
+                self.check_direct_dependency(lint, module, alias.range());
+            }
+            if let Some(lint) = self.context.enabled_lint(&UNTYPED_IMPORT)
+                && module.is_untyped_third_party(self.db())
+            {
+                self.report_untyped_import(lint, module, alias.range());
+            }
         }
 
         let binding_ty = if asname.is_some() {
@@ -344,6 +406,12 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             }
 
             self.infer_definition(alias);
+        }
+
+        if let Some(module) = module
+            && let Some(lint) = self.context.enabled_lint(&UNTYPED_IMPORT)
+        {
+            self.check_untyped_import_from(lint, import, module, import_range);
         }
     }
 
@@ -505,10 +573,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
 
         // Only replace the binding for `from pkg import child` if it imports the submodule
         // `pkg.child`, not a package attribute or an unrelated re-export.
-        let imported_module = if let Type::ModuleLiteral(literal) = ty
-            && let child = literal.module(db)
-            && child.name(db).relative_to(&module_name).as_deref() == Some(name)
-        {
+        let imported_module = if let Some(child) = imported_submodule(db, module, name, ty) {
             if replacements.matches(child.name(db)).is_include() {
                 self.add_binding(alias.into(), definition)
                     .insert(self, Type::any());
@@ -521,21 +586,15 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
 
         // Check the imported value before assignment recovery can replace its type.
         if star_import.is_none() {
-            if let Some(lint) = self.context.enabled_lint(&MISSING_DIRECT_DEPENDENCY) {
-                // A re-exported submodule may already be `Any`. For the dependency check,
-                // match the imported name without tracing the re-export.
-                let skip_dependency_check = ty == Type::any()
-                    && ModuleName::new(name).is_some_and(|name| {
-                        replacements.matches(&module_name.join(&name)).is_include()
-                    });
-                if !skip_dependency_check {
-                    // A namespace's children can come from different distributions.
-                    let range = import_from
-                        .module
-                        .as_ref()
-                        .map_or(import_from.range(), Ranged::range);
-                    self.check_direct_dependency(lint, imported_module, range);
-                }
+            if let Some(lint) = self.context.enabled_lint(&MISSING_DIRECT_DEPENDENCY)
+                && !self.is_replaced_submodule(module, name, ty)
+            {
+                // A namespace's children can come from different distributions.
+                let range = import_from
+                    .module
+                    .as_ref()
+                    .map_or(import_from.range(), Ranged::range);
+                self.check_direct_dependency(lint, imported_module, range);
             }
 
             // TODO: Consider loading _both_ the attribute and any submodule and unioning them
@@ -553,6 +612,21 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             self.check_deprecated(alias, ty);
         }
         self.add_imported_binding(alias, definition, ty, member.qualifiers, provenance);
+    }
+
+    /// Returns whether `from module import name` imports a submodule that
+    /// `analysis.replace-imports-with-any` replaces, where `ty` is the type of the imported name.
+    ///
+    /// A re-exported submodule may already be `Any`. This matches the imported name without
+    /// tracing the re-export.
+    fn is_replaced_submodule(&self, module: Module<'db>, name: &str, ty: Type<'db>) -> bool {
+        ty == Type::any()
+            && ModuleName::new(name).is_some_and(|name| {
+                self.settings()
+                    .replace_imports_with_any
+                    .matches(&module.name(self.db()).join(&name))
+                    .is_include()
+            })
     }
 
     /// Resolves a name imported by a `from` statement, preferring a submodule over a
@@ -787,6 +861,24 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             module,
         );
     }
+}
+
+/// Returns the submodule that `from module import name` imports, where `ty` is the type of the
+/// imported name.
+///
+/// Returns `None` if `name` is an attribute of `module`, including a re-export of another module.
+fn imported_submodule<'db>(
+    db: &'db dyn Db,
+    module: Module<'db>,
+    name: &str,
+    ty: Type<'db>,
+) -> Option<Module<'db>> {
+    let Type::ModuleLiteral(literal) = ty else {
+        return None;
+    };
+    let submodule = literal.module(db);
+    let relative_name = submodule.name(db).relative_to(module.name(db));
+    (relative_name.as_deref() == Some(name)).then_some(submodule)
 }
 
 fn format_import_from_module(level: u32, module: Option<&str>) -> String {
