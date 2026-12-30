@@ -200,6 +200,7 @@ mod type_form;
 mod typed_dict;
 mod typeguard;
 mod typevar;
+mod unresolved_imported_type;
 
 use super::comparisons;
 

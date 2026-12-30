@@ -218,6 +218,7 @@ pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&IMPORT_NOT_FOUND);
     registry.register_alias(LintName::of("unresolved-import"), &IMPORT_NOT_FOUND);
     registry.register_lint(&MISSING_MODULE_MEMBER);
+    registry.register_lint(&UNRESOLVED_IMPORTED_TYPE);
     registry.register_lint(&UNRESOLVED_REFERENCE);
     registry.register_lint(&UNSUPPORTED_BASE);
     registry.register_lint(&UNSUPPORTED_DYNAMIC_BASE);
@@ -1429,6 +1430,15 @@ declare_lint! {
     pub(crate) static MISSING_DIRECT_DEPENDENCY = {
         summary: "detects imports of dependencies that are not declared directly",
         status: LintStatus::preview("0.0.76"),
+        default_level: Level::Ignore,
+    }
+}
+
+declare_lint! {
+    #[doc = include_str!("../../resources/lint_docs/unresolved-imported-type.md")]
+    pub(crate) static UNRESOLVED_IMPORTED_TYPE = {
+        summary: "detects types that are unknown because of an unresolved import",
+        status: LintStatus::stable("1.6.0"),
         default_level: Level::Ignore,
     }
 }

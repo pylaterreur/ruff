@@ -1689,6 +1689,11 @@ impl KnownFunction {
             }
 
             KnownFunction::Cast => {
+                // An unknown target is not inferred as a type expression.
+                if let Some(target) = call_expression.arguments.find_argument_value("typ", 0) {
+                    let target_ty = builder.expression_type(target);
+                    builder.check_unresolved_imported_type(target, target_ty, None);
+                }
                 let [Some(casted_type), Some(source_type)] = parameter_types else {
                     return;
                 };

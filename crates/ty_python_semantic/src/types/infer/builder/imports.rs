@@ -789,7 +789,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
     }
 }
 
-fn format_import_from_module(level: u32, module: Option<&str>) -> String {
+pub(super) fn format_import_from_module(level: u32, module: Option<&str>) -> String {
     format!(
         "{}{}",
         ".".repeat(level as usize),

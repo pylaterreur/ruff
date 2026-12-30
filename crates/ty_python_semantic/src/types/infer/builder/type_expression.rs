@@ -272,7 +272,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         &mut self,
         expression: &ast::Expr,
     ) -> (Type<'db>, Option<Definition<'db>>) {
-        match expression {
+        let (ty, definition) = match expression {
             ast::Expr::Name(name) if name.ctx.is_load() => {
                 self.infer_name_load_with_definition(name)
             }
@@ -284,7 +284,9 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                 self.infer_expression(expression, TypeContext::default()),
                 None,
             ),
-        }
+        };
+        self.check_unresolved_imported_type(expression, ty, definition);
+        (ty, definition)
     }
 
     pub(super) fn infer_name_or_attribute_type_expression(
@@ -1869,7 +1871,9 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                     ..
                 },
             ) => {
-                let parameters_ty = match self.infer_expression(value, TypeContext::default()) {
+                let value_ty = self.infer_expression(value, TypeContext::default());
+                self.check_unresolved_imported_type(value, value_ty, None);
+                let parameters_ty = match value_ty {
                     Type::SpecialForm(SpecialFormType::Union) => match &**parameters {
                         ast::Expr::Tuple(tuple) => {
                             let ty = UnionType::from_elements_leave_aliases(

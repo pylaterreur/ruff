@@ -44,7 +44,10 @@ use crate::{
         enums::is_enum_class_by_inheritance,
         function::KnownFunction,
         generics::enclosing_generic_contexts,
-        infer::builder::post_inference::typed_dict::validate_typed_dict_class,
+        infer::builder::{
+            post_inference::typed_dict::validate_typed_dict_class,
+            unresolved_imported_type::check_unresolved_imported_base,
+        },
         infer_definition_types, inferred_declaration,
         member::class_member_with_symbol,
         mro::StaticMroErrorKind,
@@ -327,6 +330,7 @@ pub(crate) fn check_static_class_definitions<'db>(
         let source_node = entry.source_node();
         let base_class = entry.ty();
         report_missing_type_arguments(context, base_class, source_node);
+        check_unresolved_imported_base(context, class_definition, source_node, base_class);
 
         if class_kind == Some(CodeGeneratorKind::NamedTuple)
             && !matches!(
