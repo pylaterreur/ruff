@@ -396,6 +396,8 @@ fn mdtest_rule_selection(rules: Option<&Rules>, required_rule: Option<&str>) -> 
         "redundant-condition-strict",
         // This opt-in rule would report diagnostics on many unrelated match tests.
         "non-exhaustive-match",
+        // This opt-in rule would report many of the comparisons that test comparison semantics.
+        "non-overlapping-comparison",
     ];
 
     let registry = mdtest_lint_registry();

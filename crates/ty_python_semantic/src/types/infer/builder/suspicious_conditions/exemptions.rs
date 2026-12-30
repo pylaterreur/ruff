@@ -332,7 +332,7 @@ impl RedundantConditionContext {
 /// Follow assignments and imports so aliases inherit the same exemption as the original guard.
 ///
 /// As elsewhere in ty, `TYPE_CHECKING` is recognized syntactically, without resolving its origin.
-fn is_special_cased_condition_expression<'db>(
+pub(in crate::types::infer::builder) fn is_special_cased_condition_expression<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     expression: &ast::Expr,

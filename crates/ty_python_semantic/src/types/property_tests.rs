@@ -78,8 +78,15 @@ mod stable {
         union,
     };
     use crate::types::constraints::ConstraintSetBuilder;
+    use crate::types::equality::overlap::{MatchKind, Overlap, operand_overlap};
     use crate::types::typevar::TypeVarSet;
     use crate::types::{CallableType, IntersectionBuilder, KnownClass, Type};
+
+    const MATCH_KINDS: [MatchKind; 3] = [
+        MatchKind::Equality,
+        MatchKind::Inequality,
+        MatchKind::Identity,
+    ];
 
     // Reflexivity: `T` is equivalent to itself.
     type_property_test!(
@@ -148,6 +155,22 @@ mod stable {
     type_property_test!(
         subtype_of_implies_not_disjoint_from, db, env,
         forall types s, t. s.is_subtype_of(db, env, t) => !s.is_disjoint_from(db, env, t) || s.is_never()
+    );
+
+    // Swapping the operands of a comparison doesn't change whether their types overlap.
+    type_property_test!(
+        operand_overlap_is_symmetric, db, env,
+        forall types s, t. MATCH_KINDS.into_iter().all(|kind| {
+            operand_overlap(db, env, s, t, kind) == operand_overlap(db, env, t, s, kind)
+        })
+    );
+
+    // If `S` is assignable to `T`, then an object of type `S` could match an object of type `T`.
+    type_property_test!(
+        assignable_to_implies_operand_overlap, db, env,
+        forall types s, t. s.is_assignable_to(db, env, t) => MATCH_KINDS.into_iter().all(|kind| {
+            operand_overlap(db, env, s, t, kind) == Overlap::Possible
+        })
     );
 
     // `S <: T` implies that `S` can be assigned to `T`.

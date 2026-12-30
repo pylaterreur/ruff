@@ -54,6 +54,8 @@
 mod diagnostic;
 mod exemptions;
 
+pub(super) use self::exemptions::is_special_cased_condition_expression;
+
 use bitflags::bitflags;
 use ruff_python_ast::{
     self as ast,
@@ -1103,6 +1105,12 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         let Some(condition) = self.classify_redundant_condition(test) else {
             return operand_result;
         };
+
+        if let ast::Expr::Compare(compare) = test.expression
+            && self.reports_non_overlapping_comparison(compare)
+        {
+            return ConditionCheckResult::SUPPRESS_ALL;
+        }
 
         if preference == BooleanDiagnosticPreference::EnclosingCondition
             && matches!(
