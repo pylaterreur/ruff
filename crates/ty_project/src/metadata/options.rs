@@ -44,7 +44,7 @@ use ty_module_resolver::{
 };
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::{MisconfigurationStrategy, ProgramSettings, PythonEnvironmentError};
-use ty_python_semantic::lint::{Level, LintRegistry, LintSource, RuleSelection};
+use ty_python_semantic::lint::{Level, LintGroup, LintRegistry, LintSource, RuleSelection};
 use ty_python_semantic::{
     AnalysisSettings, PythonEnvironment, PythonVersionFileSource, PythonVersionSource,
     PythonVersionWithSource, ReturnTypeInference, SitePackagesDiscoveryError, SitePackagesPaths,
@@ -96,8 +96,13 @@ pub struct Options {
 
     /// Configures the enabled rules and their severity.
     ///
-    /// The keys are either rule names or `all` to set a default severity for all rules.
-    /// See [the rules documentation](https://ty.dev/rules) for a list of all available rules.
+    /// Valid keys are:
+    ///
+    /// * The name of a rule. See [the rules documentation](https://ty.dev/rules) for a list of all
+    ///   available rules.
+    /// * `strict`: Sets the severity of a [group of additional soundness checks](https://ty.dev/rules#strict)
+    ///   that are disabled by default.
+    /// * `all`: Sets a default severity for all rules.
     ///
     /// Valid severities are:
     ///
@@ -108,11 +113,12 @@ pub struct Options {
     /// By default, ty exits with code 1 if it emits any warning or error diagnostics.
     /// Set `terminal.error-on-warning` to `false` to exit with code 0 if all diagnostics have `warning` severity.
     ///
-    /// If the same table specifies both a rule's current name and an alias, the current name takes precedence.
+    /// If several keys in the same table apply to a rule, the most specific key takes precedence,
+    /// regardless of their order: the rule's current name, then an alias, then `strict`, then `all`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = r#"{...}"#,
-        value_type = r#"dict[RuleName | "all", "ignore" | "warn" | "error"]"#,
+        value_type = r#"dict[RuleName | "strict" | "all", "ignore" | "warn" | "error"]"#,
         example = r#"
             [tool.ty.rules]
             possibly-unresolved-reference = "warn"
@@ -237,6 +243,7 @@ impl Options {
     /// From highest to lowest precedence
     /// * normal rule names
     /// * An alias for another rule (the new name wins over the old name)
+    /// * A group of rules, such as `strict`
     /// * `all`
     ///
     /// TOML tables are unordered. Establish the order before merging so an alias in a
@@ -246,10 +253,12 @@ impl Options {
             rules.inner.sort_by_cached_key(|name, _| {
                 if name.as_str() == "all" {
                     0
-                } else if registry.is_alias(name) {
+                } else if LintGroup::from_name(name).is_some() {
                     1
-                } else {
+                } else if registry.is_alias(name) {
                     2
+                } else {
+                    3
                 }
             });
         };
@@ -1429,7 +1438,7 @@ impl Rules {
     fn lint(&self, db: &dyn Db, diagnostics: &mut Vec<OptionDiagnostic>) {
         let registry = db.lint_registry();
         for name in self.inner.keys() {
-            if name.as_str() == "all" {
+            if name.as_str() == "all" || LintGroup::from_name(name).is_some() {
                 continue;
             }
             let diagnostic = match registry.get(name) {
@@ -1485,6 +1494,10 @@ impl Rules {
             if rule_name.as_str() == "all" {
                 for lint in registry.lints() {
                     set_lint_level(*lint);
+                }
+            } else if let Some(group) = LintGroup::from_name(rule_name) {
+                for lint in registry.lints_in_group(group) {
+                    set_lint_level(lint);
                 }
             } else if let Ok(lint) = registry.get(rule_name) {
                 set_lint_level(lint);
@@ -2329,7 +2342,7 @@ pub struct OverrideOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = r#"{...}"#,
-        value_type = r#"dict[RuleName | "all", "ignore" | "warn" | "error"]"#,
+        value_type = r#"dict[RuleName | "strict" | "all", "ignore" | "warn" | "error"]"#,
         example = r#"
             [[tool.ty.overrides]]
             include = ["src"]
@@ -2630,6 +2643,8 @@ impl std::error::Error for ToSettingsError {}
 
 #[cfg(feature = "schemars")]
 mod schema {
+    use strum::IntoEnumIterator as _;
+
     impl schemars::JsonSchema for super::Rules {
         fn schema_name() -> std::borrow::Cow<'static, str> {
             std::borrow::Cow::Borrowed("Rules")
@@ -2691,6 +2706,27 @@ mod schema {
             );
 
             properties.insert("all".to_string(), all_schema.into());
+
+            for group in super::LintGroup::iter() {
+                let mut rules: Vec<_> = registry
+                    .lints_in_group(group)
+                    .map(|lint| format!("`{}`", lint.name()))
+                    .collect();
+                rules.sort_unstable();
+
+                let schema = schemars::json_schema!({
+                    "title": format!("set the severity level for the `{}` group of rules", group.name()),
+                    "description": format!(
+                        "{}\n\n\
+                        This group contains the following rules: {}.\n\n\
+                        Individual rule settings override this level.",
+                        group.documentation(),
+                        rules.join(", "),
+                    ),
+                    "oneOf": [level_schema],
+                });
+                properties.insert(group.name().to_string(), schema.into());
+            }
 
             let mut schema = schemars::json_schema!({ "type": "object" });
             let object = schema.ensure_object();

@@ -64,8 +64,13 @@ Accepts a [PEP 440](https://peps.python.org/pep-0440/) specifier, like `==0.0.1`
 
 Configures the enabled rules and their severity.
 
-The keys are either rule names or `all` to set a default severity for all rules.
-See [the rules documentation](https://ty.dev/rules) for a list of all available rules.
+Valid keys are:
+
+* The name of a rule. See [the rules documentation](https://ty.dev/rules) for a list of all
+  available rules.
+* `strict`: Sets the severity of a [group of additional soundness checks](https://ty.dev/rules#strict)
+  that are disabled by default.
+* `all`: Sets a default severity for all rules.
 
 Valid severities are:
 
@@ -76,11 +81,12 @@ Valid severities are:
 By default, ty exits with code 1 if it emits any warning or error diagnostics.
 Set `terminal.error-on-warning` to `false` to exit with code 0 if all diagnostics have `warning` severity.
 
-If the same table specifies both a rule's current name and an alias, the current name takes precedence.
+If several keys in the same table apply to a rule, the most specific key takes precedence,
+regardless of their order: the rule's current name, then an alias, then `strict`, then `all`.
 
 **Default value**: `{...}`
 
-**Type**: `dict[RuleName | "all", "ignore" | "warn" | "error"]`
+**Type**: `dict[RuleName | "strict" | "all", "ignore" | "warn" | "error"]`
 
 **Example usage**:
 
@@ -772,7 +778,7 @@ severity levels or disable them entirely.
 
 **Default value**: `{...}`
 
-**Type**: `dict[RuleName | "all", "ignore" | "warn" | "error"]`
+**Type**: `dict[RuleName | "strict" | "all", "ignore" | "warn" | "error"]`
 
 **Example usage**:
 

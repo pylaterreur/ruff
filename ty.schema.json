@@ -69,7 +69,7 @@
       ]
     },
     "rules": {
-      "description": "Configures the enabled rules and their severity.\n\nThe keys are either rule names or `all` to set a default severity for all rules.\nSee [the rules documentation](https://ty.dev/rules) for a list of all available rules.\n\nValid severities are:\n\n* `ignore`: Disable the rule.\n* `warn`: Enable the rule and create a warning diagnostic.\n* `error`: Enable the rule and create an error diagnostic.\n\nBy default, ty exits with code 1 if it emits any warning or error diagnostics.\nSet `terminal.error-on-warning` to `false` to exit with code 0 if all diagnostics have `warning` severity.\n\nIf the same table specifies both a rule's current name and an alias, the current name takes precedence.",
+      "description": "Configures the enabled rules and their severity.\n\nValid keys are:\n\n* The name of a rule. See [the rules documentation](https://ty.dev/rules) for a list of all\n  available rules.\n* `strict`: Sets the severity of a [group of additional soundness checks](https://ty.dev/rules#strict)\n  that are disabled by default.\n* `all`: Sets a default severity for all rules.\n\nValid severities are:\n\n* `ignore`: Disable the rule.\n* `warn`: Enable the rule and create a warning diagnostic.\n* `error`: Enable the rule and create an error diagnostic.\n\nBy default, ty exits with code 1 if it emits any warning or error diagnostics.\nSet `terminal.error-on-warning` to `false` to exit with code 0 if all diagnostics have `warning` severity.\n\nIf several keys in the same table apply to a rule, the most specific key takes precedence,\nregardless of their order: the rule's current name, then an alias, then `strict`, then `all`.",
       "anyOf": [
         {
           "$ref": "#/definitions/Rules"
@@ -1798,6 +1798,15 @@
           "title": "Failed static assertion",
           "description": "## What it does\n\nMakes sure that the argument of `static_assert` is statically known to be true.\n\n## Why is this bad?\n\nA `static_assert` call represents an explicit request from the user for the type checker to emit an\nerror if the argument cannot be verified to evaluate to `True` in a boolean context.\n\n## Examples\n\n```python\nfrom ty_extensions import static_assert\n\n# evaluates to `False`\nstatic_assert(1 + 1 == 3)  # error\n\n# does not have a statically known truthiness\nstatic_assert(int(2.0 * 3.0) == 6)  # error\n```\n\nNote that running this example would require the\n[`ty-extensions`](https://pypi.org/project/ty-extensions/) package.",
           "default": "error",
+          "oneOf": [
+            {
+              "$ref": "#/definitions/Level"
+            }
+          ]
+        },
+        "strict": {
+          "title": "set the severity level for the `strict` group of rules",
+          "description": "Additional soundness checks that are disabled by default. These rules report code that ty otherwise trusts without verifying it, such as returning a value of type `Any` from a function annotated as returning `int`. Type errors in such code can go unreported.\n\nOpt-in rules that are opinionated or prone to false positives aren't part of this group and need to be enabled individually. The group also doesn't change any `analysis` settings, such as `strict-generic-narrowing`. New versions of ty may add rules to this group.\n\nThis group contains the following rules: `blanket-ignore-comment`, `disjoint-cast`, `dynamic-function-decorator-return`, `missing-type-argument`, `unsound-assignment`, `unsound-return`, `unsound-yield`, `unsupported-dynamic-base`.\n\nIndividual rule settings override this level.",
           "oneOf": [
             {
               "$ref": "#/definitions/Level"

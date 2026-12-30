@@ -1496,3 +1496,319 @@ fn all_overrides() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// The `strict` group sets the level of additional soundness checks without affecting other rules.
+#[test]
+fn cli_strict_rules() -> anyhow::Result<()> {
+    let case = CliTest::with_file(
+        "test.py",
+        r#"
+        from typing import Any
+
+        def f(x: Any) -> int:
+            return x  # unsound-return
+
+        y: list = []  # missing-type-argument
+        4 / 0  # division-by-zero: opt-in, but not in `strict`
+        prin(y)  # unresolved-reference: enabled by default
+        "#,
+    )?;
+
+    assert_cmd_snapshot!(
+        case.command().args(["--verbose", "--warn", "strict"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    warning[unsound-return]: Unsound return statement
+     --> test.py:5:12
+      |
+    4 | def f(x: Any) -> int:
+      |                  --- Expected a subtype of `int` because of the return type
+    5 |     return x  # unsound-return
+      |            ^ Inferred as `Any`
+    info: `Any` is assignable to `int`, but not a subtype of `int`
+    help: Consider using an `assert` to narrow the type prior to the `return` statement
+    info: rule `unsound-return` was selected on the command line
+
+    warning[missing-type-argument]: Missing type argument for generic class `list` (expected 1 type argument)
+     --> test.py:7:4
+      |
+    7 | y: list = []  # missing-type-argument
+      |    ^^^^
+    info: rule `missing-type-argument` was selected on the command line
+
+    error[unresolved-reference]: Name `prin` used when not defined
+     --> test.py:9:1
+      |
+    9 | prin(y)  # unresolved-reference: enabled by default
+      | ^^^^
+    info: rule `unresolved-reference` is enabled by default
+
+    Found 3 diagnostics
+
+    ----- stderr -----
+    INFO Indexed 1 file(s) in 0.000s
+    "
+    );
+
+    // Ignoring the group preserves the default behavior.
+    assert_cmd_snapshot!(
+        case.command()
+            .args(["--output-format", "concise"])
+            .args(["--ignore", "strict"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    test.py:9:1: error[unresolved-reference] Name `prin` used when not defined
+    Found 1 diagnostic
+
+    ----- stderr -----
+    "
+    );
+
+    Ok(())
+}
+
+/// On the command line, later options take precedence over earlier ones, regardless of whether they
+/// select a rule, `strict`, or `all`.
+#[test]
+fn cli_strict_rules_precedence() -> anyhow::Result<()> {
+    let case = CliTest::with_file(
+        "test.py",
+        r#"
+        from typing import Any
+
+        def f(x: Any) -> int:
+            return x  # unsound-return
+
+        y: list = []  # missing-type-argument
+        prin(y)  # unresolved-reference
+        "#,
+    )?;
+
+    assert_cmd_snapshot!(
+        case.command()
+            .args(["--output-format", "concise"])
+            .args(["--error", "strict", "--ignore", "unsound-return"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    test.py:7:4: error[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    test.py:8:1: error[unresolved-reference] Name `prin` used when not defined
+    Found 2 diagnostics
+
+    ----- stderr -----
+    "
+    );
+
+    assert_cmd_snapshot!(
+        case.command()
+            .args(["--output-format", "concise"])
+            .args(["--ignore", "unsound-return", "--error", "strict"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    test.py:5:12: error[unsound-return] Unsound return statement: `Any` is not a subtype of `int`
+    test.py:7:4: error[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    test.py:8:1: error[unresolved-reference] Name `prin` used when not defined
+    Found 3 diagnostics
+
+    ----- stderr -----
+    "
+    );
+
+    assert_cmd_snapshot!(
+        case.command()
+            .args(["--output-format", "concise"])
+            .args(["--ignore", "all", "--error", "strict"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    test.py:5:12: error[unsound-return] Unsound return statement: `Any` is not a subtype of `int`
+    test.py:7:4: error[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    Found 2 diagnostics
+
+    ----- stderr -----
+    "
+    );
+
+    assert_cmd_snapshot!(
+        case.command().args(["--error", "strict", "--ignore", "all"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    "
+    );
+
+    Ok(())
+}
+
+/// Within a table, individual rules take precedence over `strict` and `strict` takes precedence over
+/// `all`. This doesn't depend on whether a rule sorts before or after `strict`.
+#[test]
+fn configuration_strict_rules() -> anyhow::Result<()> {
+    let case = CliTest::with_files([
+        (
+            "pyproject.toml",
+            r#"
+            [tool.ty.rules]
+            unsound-return = "ignore"
+            strict = "warn"
+            missing-type-argument = "error"
+            all = "ignore"
+            "#,
+        ),
+        (
+            "test.py",
+            r#"
+            from typing import Any
+
+            def f(x: Any) -> int:
+                y: int = x  # unsound-assignment: warn (`strict`)
+                return x  # unsound-return: ignore (rule)
+
+            z: list = []  # missing-type-argument: error (rule)
+            prin(z)  # unresolved-reference: ignore (`all`)
+            "#,
+        ),
+    ])?;
+
+    assert_cmd_snapshot!(case.command().arg("--verbose"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    warning[unsound-assignment]: Unsound assignment
+     --> test.py:5:14
+      |
+    5 |     y: int = x  # unsound-assignment: warn (`strict`)
+      |        ---   ^ Inferred as `Any`
+      |        |
+      |        Expected a subtype of `int` because of this annotation
+    info: `Any` is assignable to `int`, but not a subtype of `int`
+    help: Consider using an `assert` to narrow the type before assigning it
+    info: rule `unsound-assignment` was selected in the configuration file
+
+    error[missing-type-argument]: Missing type argument for generic class `list` (expected 1 type argument)
+     --> test.py:8:4
+      |
+    8 | z: list = []  # missing-type-argument: error (rule)
+      |    ^^^^
+    info: rule `missing-type-argument` was selected in the configuration file
+
+    Found 2 diagnostics
+
+    ----- stderr -----
+    INFO Indexed 1 file(s) in 0.000s
+    ");
+
+    // The command line takes precedence over the configuration, including over individual rules.
+    assert_cmd_snapshot!(case.command().args(["--ignore", "strict"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    ");
+
+    Ok(())
+}
+
+/// `strict` in an override takes precedence over all settings from the global `rules` table and from
+/// earlier overrides.
+#[test]
+fn overrides_strict_rules() -> anyhow::Result<()> {
+    let source = r#"
+        from typing import Any
+
+        def f(x: Any) -> int:
+            return x  # unsound-return
+
+        y: list = []  # missing-type-argument
+        "#;
+
+    let case = CliTest::with_files([
+        (
+            "pyproject.toml",
+            r#"
+            [tool.ty.rules]
+            strict = "error"
+            unsound-return = "ignore"
+
+            [[tool.ty.overrides]]
+            include = ["src/**"]
+            rules = { strict = "warn" }
+
+            [[tool.ty.overrides]]
+            include = ["src/legacy/**"]
+            rules = { strict = "ignore", missing-type-argument = "error" }
+            "#,
+        ),
+        ("main.py", source),
+        ("src/new.py", source),
+        ("src/legacy/old.py", source),
+    ])?;
+
+    assert_cmd_snapshot!(case.command().args(["--output-format", "concise"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    main.py:7:4: error[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    src/legacy/old.py:7:4: error[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    src/new.py:5:12: warning[unsound-return] Unsound return statement: `Any` is not a subtype of `int`
+    src/new.py:7:4: warning[missing-type-argument] Missing type argument for generic class `list` (expected 1 type argument)
+    Found 4 diagnostics
+
+    ----- stderr -----
+    ");
+
+    Ok(())
+}
+
+/// ty warns about misspelled rule groups in the configuration, in overrides, and on the command
+/// line.
+#[test]
+fn unknown_rule_groups() -> anyhow::Result<()> {
+    let case = CliTest::with_files([
+        (
+            "pyproject.toml",
+            r#"
+            [tool.ty.rules]
+            stric = "error"
+
+            [[tool.ty.overrides]]
+            include = ["test.py"]
+            rules = { Strict = "error" }
+            "#,
+        ),
+        ("test.py", "print(10)"),
+    ])?;
+
+    assert_cmd_snapshot!(
+        case.command()
+            .args(["--output-format", "concise"])
+            .args(["--error", "strictest"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    warning[unknown-rule] Unknown rule `strictest`
+    pyproject.toml:3:1: warning[unknown-rule] Unknown rule `stric`
+    pyproject.toml:7:11: warning[unknown-rule] Unknown rule `Strict`
+    Found 3 diagnostics
+
+    ----- stderr -----
+    "
+    );
+
+    Ok(())
+}

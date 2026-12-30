@@ -18,7 +18,9 @@ use ty_module_resolver::ModuleGlobSetBuilder;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::{Db as _, ProgramFile, TestProgramDb};
 use ty_python_semantic::dependency::DependencyMetadata;
-use ty_python_semantic::lint::{LintRegistry, LintRegistryBuilder, LintStatus, RuleSelection};
+use ty_python_semantic::lint::{
+    LintGroup, LintRegistry, LintRegistryBuilder, LintStatus, RuleSelection,
+};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, PythonVersionWithSource, check_file_unwrap, declare_lint,
     register_lints,
@@ -424,9 +426,18 @@ fn mdtest_rule_selection(rules: Option<&Rules>, required_rule: Option<&str>) -> 
             }
         }
 
-        // Apply overrides for specific (non-"all") rules.
+        // Groups of rules override "all".
+        for (name, level) in rules {
+            if let Some(group) = LintGroup::from_name(name) {
+                for lint in registry.lints_in_group(group) {
+                    set_lint_level(&mut selection, lint, *level);
+                }
+            }
+        }
+
+        // Apply overrides for specific rules.
         for (rule_name, level) in rules {
-            if rule_name == "all" {
+            if rule_name == "all" || LintGroup::from_name(rule_name).is_some() {
                 continue;
             }
 

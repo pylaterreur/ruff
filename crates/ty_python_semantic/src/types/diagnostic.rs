@@ -13,7 +13,7 @@ use super::{
 use crate::dependency::is_direct_dependency;
 use crate::diagnostic::{LintEnabled, did_you_mean, format_enumeration};
 use crate::importer::{ImportAction, ImportRequest, MembersInScope};
-use crate::lint::{Level, LintMetadata, LintRegistryBuilder, LintStatus};
+use crate::lint::{Level, LintGroup, LintMetadata, LintRegistryBuilder, LintStatus};
 use crate::place::{DefinedPlace, Place, imported_symbol, place_from_bindings};
 use crate::suppression::FileSuppressionId;
 use crate::types::abstract_methods::AbstractMethods;
@@ -557,6 +557,7 @@ declare_lint! {
         summary: "detects decorators that replace a function with a dynamic type such as `Any`",
         status: LintStatus::stable("0.0.73"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -566,6 +567,7 @@ declare_lint! {
         summary: "detects return statements that unsoundly return a type that is not a subtype of the function's annotated return type",
         status: LintStatus::stable("0.0.70"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -584,6 +586,7 @@ declare_lint! {
         summary: "detects yield expressions that unsoundly yield a type that is not a subtype of the generator's annotated yield type",
         status: LintStatus::stable("0.0.70"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -611,6 +614,7 @@ declare_lint! {
         summary: "detects assignments that unsoundly assign a type that is not a subtype of the declared type",
         status: LintStatus::stable("0.0.74"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -647,6 +651,7 @@ declare_lint! {
         summary: "detects dynamic class bases that are unsupported as ty could not feasibly calculate the class's MRO",
         status: LintStatus::stable("0.0.12"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -1034,6 +1039,7 @@ declare_lint! {
                   a generic type with `Unknown`",
         status: LintStatus::stable("0.0.45"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 
@@ -1493,6 +1499,7 @@ declare_lint! {
         summary: "detects `cast` calls between disjoint types",
         status: LintStatus::stable("0.0.78"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 

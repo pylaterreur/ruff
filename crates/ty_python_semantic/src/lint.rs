@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use std::error::Error;
 use std::fmt::Formatter;
 use std::hash::Hasher;
+use std::str::FromStr;
 
 #[derive(Debug, Clone)]
 pub struct LintMetadata {
@@ -20,6 +21,9 @@ pub struct LintMetadata {
 
     /// The default level of the lint if the user doesn't specify one.
     pub default_level: Level,
+
+    /// The groups that contain the lint.
+    pub groups: &'static [LintGroup],
 
     pub status: LintStatus,
 
@@ -131,6 +135,10 @@ impl LintMetadata {
         self.default_level
     }
 
+    pub fn groups(&self) -> &'static [LintGroup] {
+        self.groups
+    }
+
     pub fn status(&self) -> &LintStatus {
         &self.status
     }
@@ -155,6 +163,7 @@ pub const fn lint_metadata_defaults(status: LintStatus) -> LintMetadata {
         summary: "",
         raw_documentation: "",
         default_level: Level::Error,
+        groups: &[],
         status,
         file: "",
         line: 1,
@@ -228,6 +237,58 @@ impl LintStatus {
     }
 }
 
+/// A named set of lints that users can configure with a single selector.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    strum_macros::EnumIter,
+    strum_macros::EnumString,
+    strum_macros::IntoStaticStr,
+)]
+#[strum(serialize_all = "kebab-case")]
+pub enum LintGroup {
+    /// Opt-in soundness checks.
+    ///
+    /// Add a lint to this group if it meets all of these criteria:
+    ///
+    /// - It reports code that ty otherwise trusts without verifying it, such as returning a value of
+    ///   type `Any` from a function annotated as returning `int`.
+    /// - It is neither opinionated nor prone to false positives, so that users can enable the entire
+    ///   group at once.
+    /// - It is stable and disabled by default. Selecting the group then never changes the level of a
+    ///   lint that is enabled by default, and ignoring the group restores the default behavior.
+    Strict,
+}
+
+impl LintGroup {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::from_str(name).ok()
+    }
+
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+
+    /// Returns a description of the group in Markdown.
+    pub fn documentation(self) -> &'static str {
+        match self {
+            Self::Strict => {
+                "Additional soundness checks that are disabled by default. These rules report code \
+                that ty otherwise trusts without verifying it, such as returning a value of type \
+                `Any` from a function annotated as returning `int`. Type errors in such code can go \
+                unreported.\n\n\
+                Opt-in rules that are opinionated or prone to false positives aren't part of this \
+                group and need to be enabled individually. The group also doesn't change any \
+                `analysis` settings, such as `strict-generic-narrowing`. New versions of ty may add \
+                rules to this group."
+            }
+        }
+    }
+}
+
 /// Declares a lint rule with the given metadata.
 ///
 /// ```rust
@@ -283,7 +344,8 @@ macro_rules! declare_lint {
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, LintStatus};
+    use super::{Level, LintGroup, LintStatus};
+    use crate::default_lint_registry;
 
     crate::declare_lint! {
         /// First line.
@@ -318,6 +380,21 @@ mod tests {
         let documentation = INCLUDED_DOCUMENTATION.documentation();
         assert!(documentation.starts_with("## What it does"));
         assert!(documentation.contains("\n    class_var: ClassVar[int] = 1\n"));
+    }
+
+    #[test]
+    fn strict_group_only_contains_stable_opt_in_lints() {
+        for lint in default_lint_registry().lints_in_group(LintGroup::Strict) {
+            let name = lint.name();
+            assert!(
+                lint.default_level().is_ignore(),
+                "`{name}` is enabled by default"
+            );
+            assert!(
+                matches!(lint.status(), LintStatus::Stable { .. }),
+                "`{name}` is not stable"
+            );
+        }
     }
 }
 
@@ -457,6 +534,14 @@ impl LintRegistry {
     /// Returns all registered, non-removed lints.
     pub fn lints(&self) -> &[LintId] {
         &self.lints
+    }
+
+    /// Returns all registered, non-removed lints in `group`.
+    pub fn lints_in_group(&self, group: LintGroup) -> impl Iterator<Item = LintId> + '_ {
+        self.lints
+            .iter()
+            .copied()
+            .filter(move |lint| lint.groups.contains(&group))
     }
 
     /// Returns whether `name` is a registered alias for a lint.

@@ -19,7 +19,7 @@ use rustc_hash::FxHasher;
 use crate::Db;
 use crate::declare_lint;
 use crate::diagnostic::{LintContext, LintDiagnosticGuardBuilder, LintEnabled};
-use crate::lint::{GetLintError, Level, LintId, LintRegistry, LintStatus};
+use crate::lint::{GetLintError, Level, LintGroup, LintId, LintRegistry, LintStatus};
 
 pub use crate::suppression::add_ignore::suppress_single;
 pub(crate) use crate::suppression::add_ignore::{SuppressFix, suppress_all};
@@ -79,6 +79,7 @@ declare_lint! {
         summary: "detects blanket `ty: ignore` comments",
         status: LintStatus::stable("0.0.58"),
         default_level: Level::Ignore,
+        groups: &[LintGroup::Strict],
     }
 }
 

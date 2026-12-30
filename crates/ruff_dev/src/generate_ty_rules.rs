@@ -10,10 +10,11 @@ use anyhow::{Result, bail};
 use itertools::Itertools as _;
 use regex::{Captures, Regex};
 use rustc_hash::FxHashMap;
+use strum::IntoEnumIterator as _;
 
 use ruff_db::diagnostic::LintName;
 use ty_python_semantic::default_lint_registry;
-use ty_python_semantic::lint::{LintId, LintStatus};
+use ty_python_semantic::lint::{LintGroup, LintId, LintRegistry, LintStatus};
 
 use crate::ROOT_DIR;
 use crate::generate_all::{Mode, REGENERATE_ALL_COMMAND, generated_file_diff};
@@ -68,6 +69,16 @@ fn generate_markdown() -> String {
     );
     let _ = writeln!(&mut output, "# Rules\n");
 
+    output.push_str(
+        "## Rule groups\n\n\
+        A rule group sets the [level](../rules.md#rule-levels) of several rules at once. Use the \
+        name of a group in place of a rule name in the [`rules`](configuration.md#rules) setting or \
+        on the command line.\n\n",
+    );
+    for group in LintGroup::iter() {
+        write_group(&mut output, group, registry);
+    }
+
     let mut aliases: FxHashMap<LintId, Vec<LintName>> = FxHashMap::default();
     for (name, lint) in registry.aliases().sorted_by_key(|(name, _)| *name) {
         aliases.entry(lint).or_default().push(name);
@@ -86,6 +97,22 @@ fn generate_markdown() -> String {
     }
 
     output
+}
+
+fn write_group(output: &mut String, group: LintGroup, registry: &LintRegistry) {
+    let _ = writeln!(
+        output,
+        "### `{name}`\n\n{documentation}\n\nThis group contains the following rules:\n",
+        name = group.name(),
+        documentation = group.documentation(),
+    );
+    for lint in registry
+        .lints_in_group(group)
+        .sorted_by_key(|lint| lint.name())
+    {
+        let _ = writeln!(output, "- [`{name}`](#{name})", name = lint.name());
+    }
+    output.push('\n');
 }
 
 fn write_rule(output: &mut String, lint: LintId, aliases: &FxHashMap<LintId, Vec<LintName>>) {
@@ -164,11 +191,20 @@ fn write_rule(output: &mut String, lint: LintId, aliases: &FxHashMap<LintId, Vec
         format!("({terms})")
     };
 
+    let groups = lint
+        .groups()
+        .iter()
+        .map(|group| {
+            let name = group.name();
+            format!("Group: <a href=\"#{name}\"><code>{name}</code></a> ·\n")
+        })
+        .join("");
+
     let _ = writeln!(
         output,
         r#"<small>
 Default level: <a href="../../rules#rule-levels" title="This lint has a default level of '{level}'."><code>{level}</code></a> ·
-{status_text} ·
+{groups}{status_text} ·
 <a href="https://github.com/astral-sh/ty/issues?q=sort%3Aupdated-desc%20is%3Aissue%20is%3Aopen%20{encoded_terms}" target="_blank">Related issues</a> ·
 <a href="https://github.com/astral-sh/ruff/blob/main/{file}#L{line}" target="_blank">View source</a>
 </small>

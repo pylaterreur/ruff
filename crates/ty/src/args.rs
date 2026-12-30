@@ -399,7 +399,8 @@ impl clap::Args for RulesArg {
                 .help(
                     "Treat the given rule as having severity 'error'. \
                     Can be specified multiple times. \
-                    Use 'all' to apply to all rules.",
+                    Use 'strict' to apply to a group of additional soundness checks \
+                    that are disabled by default, or 'all' to apply to all rules.",
                 )
                 .value_name("RULE")
                 .help_heading(HELP_HEADING),
@@ -411,7 +412,8 @@ impl clap::Args for RulesArg {
                 .help(
                     "Treat the given rule as having severity 'warn'. \
                     Can be specified multiple times. \
-                    Use 'all' to apply to all rules.",
+                    Use 'strict' to apply to a group of additional soundness checks \
+                    that are disabled by default, or 'all' to apply to all rules.",
                 )
                 .value_name("RULE")
                 .help_heading(HELP_HEADING),
@@ -423,7 +425,8 @@ impl clap::Args for RulesArg {
                 .help(
                     "Disables the rule. \
                     Can be specified multiple times. \
-                    Use 'all' to apply to all rules.",
+                    Use 'strict' to apply to a group of additional soundness checks \
+                    that are disabled by default, or 'all' to apply to all rules.",
                 )
                 .value_name("RULE")
                 .help_heading(HELP_HEADING),

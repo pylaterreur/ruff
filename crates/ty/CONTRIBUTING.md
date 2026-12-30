@@ -170,5 +170,9 @@ to choose the default severity for a new ty rule:
 - Use `ignore` for pedantic or restrictive checks that projects can opt into for stricter typing,
     such as requiring explicit type arguments (`missing-type-argument`).
 
+Users can enable several `ignore` rules at once with the `strict` rule group. To add a rule to the group,
+add `groups: &[LintGroup::Strict]` to its declaration. The documentation of `LintGroup::Strict` lists the
+criteria that a rule must meet.
+
 [mdtest-readme]: ../ty_test/README.md
 [resources-mdtest]: ../ty_python_semantic/resources/mdtest

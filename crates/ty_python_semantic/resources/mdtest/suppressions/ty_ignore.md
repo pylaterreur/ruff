@@ -480,6 +480,17 @@ warning[unknown-rule-in-ignore-comment]: Unknown rule `division-by-zer`. Did you
   |                          ^^^^^^^^^^^^^^^
 ```
 
+## Rule groups
+
+Suppression comments need to list individual rules. The name of a rule group, such as `strict`, is
+an unknown rule.
+
+```py
+# error: [unknown-rule-in-ignore-comment] "Unknown rule `strict`"
+# error: [missing-type-argument]
+x: list = []  # ty: ignore[strict]
+```
+
 ## Removed rules
 
 ```py
