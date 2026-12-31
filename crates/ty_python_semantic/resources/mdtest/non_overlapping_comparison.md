@@ -224,19 +224,29 @@ def dataclasses(point: Point, size: Size, lenient: Lenient) -> None:
 Many classes in the standard library have an `__eq__` method that accepts other types:
 
 ```py
-from collections import deque
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from unittest.mock import ANY, Mock
 
-def stdlib(decimal: Decimal, fraction: Fraction, day: date, queue: deque[int], numbers: list[int], mock: Mock) -> None:
+def stdlib(decimal: Decimal, fraction: Fraction, day: date, numbers: list[int], mock: Mock) -> None:
     print(decimal == 1)
     print(1.5 == fraction)
     print(day == "2020-01-01")
-    print(queue == numbers)
     print(numbers == ANY)
     print(numbers == mock)
+```
+
+This includes `UserList` and `UserString`, which can be equal to a list or a string although they
+don't inherit from `list` or `str`:
+
+```py
+from collections import UserList, UserString
+
+def wrappers(user_list: UserList[int], numbers: list[int], user_string: UserString, name: str) -> None:
+    print(user_list == numbers)
+    print(user_string == name)
+    print(name in user_string)
 ```
 
 ## Identity
@@ -646,7 +656,7 @@ Two containers overlap if their elements do. This means that the rule reports a 
 `list[int]` and `list[str]`, even though two empty lists are equal:
 
 ```py
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Iterator, Mapping, Sequence, Set as AbstractSet
 
 def lists(
@@ -665,20 +675,31 @@ def lists(
     print(integer_sequence == "foo")  # error: [non-overlapping-comparison]
 ```
 
-`list`, `tuple`, `set` and `range` objects are never equal to each other, and neither are the
-results of functions such as `map()` or `zip()`:
+`list`, `tuple`, `set`, `deque` and `range` objects are never equal to each other, and neither are
+the results of functions such as `map()` or `zip()`:
 
 ```py
 def generator() -> Iterator[int]:
     yield 1
 
-def different_kinds(integers: list[int], tuple_: tuple[int, ...], set_: set[int]) -> None:
+def different_kinds(integers: list[int], tuple_: tuple[int, ...], set_: set[int], queue: deque[int]) -> None:
     print(integers == tuple_)  # error: [non-overlapping-comparison]
     print(integers == set_)  # error: [non-overlapping-comparison]
+    print(integers == queue)  # error: [non-overlapping-comparison]
     print(range(3) == [0, 1, 2])  # error: [non-overlapping-comparison]
     print(map(int, "123") == [1, 2, 3])  # error: [non-overlapping-comparison]
     print(generator() == [1])  # error: [non-overlapping-comparison]
     print((x for x in integers) == integers)  # error: [non-overlapping-comparison]
+```
+
+Two `deque` objects are compared like two lists:
+
+```py
+def deques(integers: deque[int], floats: deque[float], names: deque[str], integer_sequence: Sequence[int]) -> None:
+    print(integers == names)  # error: [non-overlapping-comparison]
+    print(integers != names)  # error: [non-overlapping-comparison]
+    print(integers == floats)
+    print(integers == integer_sequence)
 ```
 
 Tuples are compared element by element:
@@ -734,6 +755,7 @@ Mappings of different classes can be equal to each other:
 def mappings(
     dictionary: dict[str, int],
     ordered: OrderedDict[str, int],
+    counter: Counter[str],
     default: defaultdict[str, int],
     mapping: Mapping[str, int],
     other_keys: dict[bytes, int],
@@ -741,13 +763,17 @@ def mappings(
 ) -> None:
     print(dictionary == ordered)
     print(ordered == default)
+    print(counter == ordered)
     print(default == mapping)
     print(dictionary == {})
     print(dictionary == {"foo": 1})
     print(dictionary == other_keys)  # error: [non-overlapping-comparison]
-    print(ordered == other_values)
+    print(ordered == other_values)  # error: [non-overlapping-comparison]
+    print(counter == other_values)  # error: [non-overlapping-comparison]
+    print(counter != other_values)  # error: [non-overlapping-comparison]
     print(default == other_values)  # error: [non-overlapping-comparison]
     print(dictionary == [("foo", 1)])  # error: [non-overlapping-comparison]
+    print(ordered == [("foo", 1)])  # error: [non-overlapping-comparison]
 ```
 
 A `TypedDict` is a dictionary at runtime:
