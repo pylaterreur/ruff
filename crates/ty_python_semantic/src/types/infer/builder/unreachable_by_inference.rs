@@ -21,6 +21,7 @@ use ruff_db::parsed::parsed_module;
 use ruff_db::source::source_text;
 use ruff_python_ast::name::Name;
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
+use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
 use ruff_python_ast::{self as ast, AnyNodeRef, find_node::covering_node, helpers::any_over_expr};
 use ruff_text_size::{Ranged, TextRange};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -193,7 +194,13 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         let db = self.db();
         let env = self.program_environment();
         let scope = self.scope().file_scope_id(db);
+        let mut is_object = false;
         any_over_expr(test, |operand| {
+            // The object of an attribute or a subscript is visited right after it.
+            let is_object = std::mem::replace(
+                &mut is_object,
+                operand.is_attribute_expr() || operand.is_subscript_expr(),
+            );
             if is_special_cased_condition_expression(db, self.program_file(), operand, |operand| {
                 self.expression_type(operand)
             }) {
@@ -223,6 +230,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                     let is_enum_member = object.is_class_literal() && ty.is_enum_literal();
                     let is_enum_member_attribute = object.is_enum_literal();
                     self.is_exact_value(ty) && !is_enum_member && !is_enum_member_attribute
+                        || !is_object && self.is_narrowed_by_earlier_statement(operand)
                         || attribute_has_untrusted_definition(
                             db,
                             env.program(db),
@@ -230,7 +238,10 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                             attribute.attr.id.clone(),
                         )
                 }
-                ast::Expr::Subscript(_) => self.is_exact_value(ty),
+                ast::Expr::Subscript(_) => {
+                    self.is_exact_value(ty)
+                        || !is_object && self.is_narrowed_by_earlier_statement(operand)
+                }
                 // The type can be that of the default in a call like `options.get("debug", False)`.
                 ast::Expr::Call(call) => {
                     self.is_exact_value(ty)
@@ -250,6 +261,67 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                 _ => false,
             }
         })
+    }
+
+    /// Whether ty only knows the type of `expression` because of an earlier statement.
+    ///
+    /// `expression` is an attribute or a subscript. ty assumes that a call doesn't change its value:
+    ///
+    /// ```python
+    /// def read(self) -> None:
+    ///     if self.connection is None:
+    ///         return
+    ///     self.close()  # Can set `self.connection` to `None`
+    ///     if self.connection is None:
+    ///         print("closed")
+    /// ```
+    fn is_narrowed_by_earlier_statement(&self, expression: &ast::Expr) -> bool {
+        let Some(place) = PlaceExpr::try_from_expr(expression) else {
+            return false;
+        };
+        if !self.is_narrowed(expression) {
+            return false;
+        }
+        // Previous tests in the same statement, such as those in an `elif` chain, also narrow it.
+        let mut first_use = FirstUse {
+            place,
+            expression: None,
+        };
+        if let Some(statement) = covering_node(self.module().syntax().into(), expression.range())
+            .ancestors()
+            .find(|node| node.is_statement())
+        {
+            statement.visit_source_order(&mut first_use);
+        }
+        first_use
+            .expression
+            .is_none_or(|expression| self.is_narrowed(expression))
+    }
+
+    /// Whether `place` has a more precise type than other uses of the same attribute or item.
+    fn is_narrowed(&self, place: &ast::Expr) -> bool {
+        let db = self.db();
+        let env = self.program_environment();
+        let Some(ty) = self.try_expression_type(place) else {
+            return false;
+        };
+        let general_type = match place {
+            ast::Expr::Attribute(attribute) => self
+                .expression_type(&attribute.value)
+                .member(db, env, &attribute.attr)
+                .ignore_possibly_undefined(),
+            ast::Expr::Subscript(subscript) => self
+                .expression_type(&subscript.value)
+                .subscript(
+                    db,
+                    env,
+                    self.expression_type(&subscript.slice),
+                    ast::ExprContext::Load,
+                )
+                .ok(),
+            _ => None,
+        };
+        general_type.is_some_and(|general_type| !ty.is_equivalent_to(db, env, general_type))
     }
 
     /// Whether the variable `name` has a definition that [`is_untrusted_definition`] selects.
@@ -575,6 +647,27 @@ fn is_untrusted_definition<'db>(db: &'db dyn Db, definition: Definition<'db>) ->
         &ProgramEnvironment::from_definition(definition),
         binding_type(db, definition),
     )
+}
+
+/// Finds the first use of a place in a statement, without its nested blocks.
+struct FirstUse<'a> {
+    place: PlaceExpr,
+    expression: Option<&'a ast::Expr>,
+}
+
+impl<'a> SourceOrderVisitor<'a> for FirstUse<'a> {
+    fn visit_body(&mut self, _: &'a [ast::Stmt]) {}
+
+    fn visit_expr(&mut self, expression: &'a ast::Expr) {
+        if self.expression.is_some() {
+            return;
+        }
+        if PlaceExpr::try_from_expr(expression).as_ref() == Some(&self.place) {
+            self.expression = Some(expression);
+        } else {
+            walk_expr(self, expression);
+        }
+    }
 }
 
 /// Finds the unreachable regions in one scope.
