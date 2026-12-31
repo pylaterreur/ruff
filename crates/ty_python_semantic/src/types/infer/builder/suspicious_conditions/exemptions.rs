@@ -965,9 +965,9 @@ fn definition_depends_on_type_checking_alternative<'db>(
     })
 }
 
-/// Whether a place has a definition in an `if TYPE_CHECKING` block and an assignment outside of it.
+/// Whether a place has a definition in an `if TYPE_CHECKING` block and another one outside of it.
 ///
-/// Type checkers use the definition, but the place has the assigned value at runtime:
+/// Type checkers use the first definition, but the place has the other value at runtime:
 ///
 /// ```python
 /// if TYPE_CHECKING:
@@ -996,12 +996,7 @@ fn has_type_checking_alternative<'db>(
     bindings()
         .chain(declarations)
         .any(|definition| is_in_type_checking_block(db, definition))
-        && bindings().any(|definition| {
-            matches!(
-                definition.kind(db),
-                DefinitionKind::Assignment(_) | DefinitionKind::AnnotatedAssignment(_)
-            ) && !is_in_type_checking_block(db, definition)
-        })
+        && bindings().any(|definition| !is_in_type_checking_block(db, definition))
 }
 
 fn is_in_type_checking_block<'db>(db: &'db dyn Db, definition: Definition<'db>) -> bool {
