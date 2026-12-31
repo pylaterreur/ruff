@@ -2920,7 +2920,8 @@ mod tests {
     use pep440_rs::Version;
     use ruff_db::system::ProgramVersion;
     use ruff_python_trivia::textwrap::dedent;
-    use ruff_ranged_value::ValueSource;
+    use ruff_ranged_value::{RangedValue, ValueSource};
+    use ty_python_semantic::lint::Level;
 
     use super::{Options, TyTomlError};
 
@@ -2966,5 +2967,36 @@ mod tests {
             ),
             Err(TyTomlError::TomlSyntax(_))
         ));
+    }
+
+    #[test]
+    fn rule_selector_precedence() {
+        let highest_to_lowest = [
+            "unsound-return",
+            "unsound-return-statement",
+            "strict",
+            "all",
+        ];
+        let mut options = Options {
+            rules: Some(
+                highest_to_lowest
+                    .iter()
+                    .map(|name| {
+                        (
+                            RangedValue::cli((*name).to_string()),
+                            RangedValue::cli(Level::Warn),
+                        )
+                    })
+                    .collect(),
+            ),
+            ..Options::default()
+        };
+
+        options.order_rule_selectors(ty_python_semantic::default_lint_registry());
+
+        // Later selectors override earlier ones.
+        let rules = options.rules.unwrap();
+        let ordered: Vec<_> = rules.inner.keys().rev().map(|name| name.as_str()).collect();
+        assert_eq!(ordered, highest_to_lowest);
     }
 }
