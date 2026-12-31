@@ -241,6 +241,134 @@ from compat import *
 def f(value: Thing): ...  # error: [unresolved-imported-type]
 ```
 
+## Several unresolved imports
+
+If there are several unresolved imports behind a name, we report the first of them:
+
+`compat.py`:
+
+```py
+import sys
+
+from missing.a import Thing as First
+from missing.b import Thing as Second
+
+Union = Second | First
+Choice = Second if sys.argv else First
+Loaded = None
+
+def load() -> None:
+    global Loaded
+    Loaded = First
+
+    def reload() -> None:
+        global Loaded
+        Loaded = Second
+```
+
+`main.py`:
+
+```py
+from compat import Choice, Loaded, Union
+
+def f(value: Union): ...  # error: "Type `Union` is unknown because module `missing.a` cannot be resolved"
+def g(value: Choice): ...  # error: "Type `Choice` is unknown because module `missing.a` cannot be resolved"
+def h(value: Loaded): ...  # error: "Type `Loaded` is partially unknown because module `missing.a` cannot be resolved"
+```
+
+## Import cycles
+
+If two modules import a name from each other, there can be several unresolved imports behind it. We
+report the same one no matter which of the modules is checked first.
+
+This test checks `a.py` before `b.py`:
+
+`a.py`:
+
+```py
+try:
+    from b import Thing
+except ImportError:
+    from missing.a import Thing
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.a` cannot be resolved"
+```
+
+`b.py`:
+
+```py
+try:
+    from a import Thing
+except ImportError:
+    from missing.b import Thing
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.a` cannot be resolved"
+```
+
+It checks `d.py` before `c.py`:
+
+`d.py`:
+
+```py
+try:
+    from c import Thing
+except ImportError:
+    from missing.d import Thing
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.c` cannot be resolved"
+```
+
+`c.py`:
+
+```py
+try:
+    from d import Thing
+except ImportError:
+    from missing.c import Thing
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.c` cannot be resolved"
+```
+
+The same goes for conditional expressions, and for names that a function binds again:
+
+`first.py`:
+
+```py
+import sys
+
+import missing.first
+import second
+
+Thing = second.Thing if sys.argv else missing.first.Thing
+Loaded = missing.first.Loaded
+
+def load() -> None:
+    global Loaded
+    Loaded = second.Loaded
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.first` cannot be resolved"
+def g(value: Loaded): ...  # error: "Type `Loaded` is unknown because module `missing.first` cannot be resolved"
+```
+
+`second.py`:
+
+```py
+import sys
+
+import missing.second
+import first
+
+Thing = first.Thing if sys.argv else missing.second.Thing
+Loaded = missing.second.Loaded
+
+def load() -> None:
+    global Loaded
+    Loaded = first.Loaded
+
+def f(value: Thing): ...  # error: "Type `Thing` is unknown because module `missing.first` cannot be resolved"
+def g(value: Loaded): ...  # error: "Type `Loaded` is unknown because module `missing.first` cannot be resolved"
+```
+
 ## Optional dependencies
 
 If a name has a fallback for a missing dependency, its type is the union of `Unknown` and the
