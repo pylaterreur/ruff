@@ -392,7 +392,7 @@ impl<'db> OverlapChecker<'_, 'db> {
             return self.type_arguments_overlap(base, *protocol);
         }
 
-        // Ignore the type arguments: `list[int | str]` doesn't implement `SupportsAppend[int]`,
+        // Ignore the type arguments: `list[int]` doesn't implement `SupportsAppend[int | str]`,
         // but the same object could still have been passed as both.
         let erase = |class: ClassType<'db>| {
             Type::instance(db, env, class.class_literal(db).unknown_specialization(db))

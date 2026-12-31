@@ -512,15 +512,19 @@ class A: ...
 class B: ...
 class InheritsAny(Any): ...
 class InheritsUnresolved(Unresolved): ...
+class Integers(list[int]): ...
+class InheritsIntegersAndUnresolved(Integers, Unresolved): ...
 
 def gradual(
     a: A,
+    class_a: type[A],
     any_: Any,
     any_or_b: Any | B,
     anys: list[Any],
     untyped_list: list,  # error: [missing-type-argument]
     inherits_any: InheritsAny,
     inherits_unresolved: InheritsUnresolved,
+    integers_and_unresolved: InheritsIntegersAndUnresolved,
     unannotated,
 ) -> None:
     print(a == any_)
@@ -530,7 +534,12 @@ def gradual(
     print(a in untyped_list)
     print([a] == anys)
     print(a == inherits_any)
+    print(a is inherits_any)
     print(a == inherits_unresolved)
+    print(a is inherits_unresolved)
+    print(class_a is InheritsUnresolved)
+    # `Unresolved` could inherit from `list` and override `__contains__`.
+    print("foo" in integers_and_unresolved)
     print(a == unannotated)
     print(a in unannotated)
 ```
@@ -685,7 +694,7 @@ Two containers overlap if their elements do. This means that the rule reports a 
 `list[int]` and `list[str]`, even though two empty lists are equal:
 
 ```py
-from collections import Counter, OrderedDict, defaultdict, deque
+from collections import ChainMap, Counter, OrderedDict, defaultdict, deque
 from collections.abc import Iterator, Mapping, Sequence, Set as AbstractSet
 
 def lists(
@@ -790,6 +799,7 @@ def mappings(
     ordered: OrderedDict[str, int],
     counter: Counter[str],
     default: defaultdict[str, int],
+    chain: ChainMap[str, int],
     mapping: Mapping[str, int],
     other_keys: dict[bytes, int],
     other_values: Mapping[str, bytes],
@@ -798,6 +808,7 @@ def mappings(
     print(ordered == default)
     print(counter == ordered)
     print(default == mapping)
+    print(chain == dictionary)
     print(dictionary == {})
     print(dictionary == {"foo": 1})
     print(dictionary == other_keys)  # error: [non-overlapping-comparison]
@@ -879,6 +890,21 @@ def generics(
     print(int_box == name)  # error: [non-overlapping-comparison]
     # The same object can consume both integers and strings.
     print(consumer == other)
+```
+
+The rule ignores the type arguments for a `TypeVarTuple`. ty treats a legacy `TypeVarTuple` as
+invariant, but here, too, the same object can consume both integers and strings:
+
+```py
+from typing import Generic, TypeVarTuple
+
+Ts = TypeVarTuple("Ts")
+
+class Signal(Generic[*Ts]):
+    def emit(self, *values: *Ts) -> None: ...
+
+def variadic_generics(signal: Signal[int], other: Signal[str]) -> None:
+    print(signal == other)
 ```
 
 ## Literals
@@ -1086,6 +1112,21 @@ def members(color: Color, red_or_green: Literal[Color.RED, Color.GREEN]) -> None
     print(color is Color.GREEN)
 ```
 
+A custom `__ne__` method determines the result of `!=`, but it has no influence on `==`:
+
+```py
+class Level(Enum):
+    LOW = 1
+    HIGH = 2
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+def custom_inequality() -> None:
+    print(Level.LOW != Level.HIGH)
+    print(Level.LOW == Level.HIGH)  # error: [non-overlapping-comparison]
+```
+
 An earlier comparison with an object of an unknown type doesn't change what is known about the
 member:
 
@@ -1249,6 +1290,29 @@ def stdlib_protocols(iterable: Iterable[int], sized: Sized, hashable: Hashable, 
     print(hashable == integers)  # error: [non-overlapping-comparison]
 ```
 
+If a protocol declares an `__eq__` method, the rule assumes that it is a custom one:
+
+```py
+class ComparableName(HasName, Protocol):
+    def __eq__(self, other: object) -> bool: ...
+
+def custom_equality(comparable: ComparableName, anonymous: Anonymous) -> None:
+    print(comparable == anonymous)
+    print(comparable is anonymous)  # error: [non-overlapping-comparison]
+```
+
+The type arguments of a protocol don't matter if the class doesn't inherit from it. `list[int]`
+doesn't implement `SupportsAppend[int | str]`, but `list[int | str]` does, and two such lists can be
+equal:
+
+```py
+class SupportsAppend[T](Protocol):
+    def append(self, value: T, /) -> None: ...
+
+def type_arguments(numbers: list[int], numbers_or_names: SupportsAppend[int | str]) -> None:
+    print(numbers == numbers_or_names)
+```
+
 If an object is known to implement a protocol or to be callable in addition to being an instance of
 a class, it can be compared with other objects of either kind:
 
@@ -1407,6 +1471,19 @@ def callables(callback: Callable[[], int], instance: CallableClass, a: A, name: 
     print(callback == 1)  # error: [non-overlapping-comparison]
     print(function == 1)  # error: [non-overlapping-comparison]
     print(os == name)  # error: [non-overlapping-comparison]
+```
+
+An object with a custom `__eq__` method can be equal to a function, and a variable of type `object`
+can contain a function:
+
+```py
+class CustomEq:
+    def __eq__(self, other: object) -> bool:
+        return True
+
+def other_objects(callback: Callable[[], int], custom: CustomEq, value: object) -> None:
+    print(callback == custom)
+    print(callback == value)
 ```
 
 A function can have any attribute, so it can implement any protocol. `functools.wraps` returns a
