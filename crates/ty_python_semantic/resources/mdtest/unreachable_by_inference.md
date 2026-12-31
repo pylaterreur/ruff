@@ -243,6 +243,74 @@ error[unreachable-by-inference]: Code is unreachable
    |     ^^^^^^^^ This statement is unreachable
 ```
 
+## Context managers
+
+ty assumes that a context manager doesn't suppress exceptions if its `__exit__` method returns
+`bool | None`, as it does for functions that use the `contextmanager` decorator. This method can
+still return `True`, so we don't report the code after the `with` statement:
+
+```py
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Literal
+
+class Suppress:
+    def __enter__(self) -> None: ...
+    def __exit__(self, *args: object) -> bool | None:
+        return True
+
+@contextmanager
+def ignore_errors() -> Generator[None]:
+    try:
+        yield
+    except ValueError:
+        pass
+
+class Log:
+    def __enter__(self) -> None: ...
+    def __exit__(self, *args: object) -> Literal[False]:
+        return False
+
+def parse(text: str) -> int:
+    with Suppress():
+        return int(text)
+    return 0  # ok
+
+def parse_or_zero(text: str) -> int:
+    with ignore_errors():
+        return int(text)
+    return 0  # ok
+
+def parse_with_log(text: str) -> int:
+    with Log():
+        return int(text)
+    return 0  # error: [unreachable-by-inference]
+
+def parse_with(manager: Log | Suppress, text: str) -> int:
+    with manager:
+        return int(text)
+    return 0  # ok
+
+class AsyncSuppress:
+    async def __aenter__(self) -> None: ...
+    async def __aexit__(self, *args: object) -> bool | None:
+        return True
+
+class AsyncLog:
+    async def __aenter__(self) -> None: ...
+    async def __aexit__(self, *args: object) -> None: ...
+
+async def parse_async(text: str) -> int:
+    async with AsyncSuppress():
+        return int(text)
+    return 0  # ok
+
+async def parse_async_with_log(text: str) -> int:
+    async with AsyncLog():
+        return int(text)
+    return 0  # error: [unreachable-by-inference]
+```
+
 ## One diagnostic for each cause
 
 A single condition can make several blocks unreachable. We only report the first one:
@@ -477,6 +545,21 @@ if ssl is None:
 def connect() -> None:
     if ssl is None:
         print("no TLS support")
+
+class Client:
+    if TYPE_CHECKING:
+        import json
+
+        timeout: int
+    else:
+        json = None
+        timeout = None
+
+    def connect(self) -> None:
+        if self.json is None:
+            print("no JSON support")
+        if self.timeout is None:
+            print("no timeout")
 ```
 
 A parameter with the same name is a different variable:
@@ -516,6 +599,7 @@ VERBOSE = False
 RETRIES: Final = 0
 PLUGINS = ()
 LOGGER = None
+SIZE = (80, None)
 
 if VERBOSE:
     print("verbose")
@@ -529,6 +613,8 @@ def main() -> None:
         print("loading plugins")
     if LOGGER is not None:
         print("logging")
+    if SIZE[1] is not None:
+        print("limited height")
 ```
 
 A constant can also determine which cases of a `match` statement are reachable:
@@ -592,6 +678,12 @@ def search(names: list[str]) -> None:
         return
     if found:
         print("found")  # error: [unreachable-by-inference]
+
+def wait() -> None:
+    finished = True
+    while not finished:
+        print("waiting")  # ok
+        finished = input() == "finished"
 ```
 
 An assignment expression has the value of its right-hand side. No other value is possible here:
@@ -677,6 +769,63 @@ class Connection:
                 print("closed")  # ok
 ```
 
+The same goes if a previous statement excludes some of the values:
+
+```py
+class Download:
+    name: str
+    error: str | None = None
+    parts: dict[str, str | None]
+    headers: dict[str, str] | None = None
+    size: int | str
+
+    def retry(self) -> None:
+        self.error = None
+        self.parts["body"] = None
+
+    def run(self) -> None:
+        if self.error is None:
+            return
+        self.retry()
+        if self.error is None:
+            print("recovered")  # ok
+
+    def run_or_replace(self, other: Download, replace: bool) -> None:
+        if self.error is None:
+            return
+        self.retry()
+        if replace:
+            self.error = other.error
+        elif self.error is None:
+            print("recovered")  # ok
+
+    def run_parts(self) -> None:
+        if self.parts["body"] is None:
+            return
+        self.retry()
+        if self.parts["body"] is None:
+            print("recovered")  # ok
+
+    def describe(self) -> None:
+        if self.name is None:
+            print("no name")  # error: [unreachable-by-inference]
+        if self.error is None or self.headers is None:
+            return
+        if self.error.strip is None:
+            print("no method")  # error: [unreachable-by-inference]
+        if self.headers["type"] is None:
+            print("no type")  # error: [unreachable-by-inference]
+
+    def check_size(self, is_text: bool) -> None:
+        if is_text:
+            if not isinstance(self.size, str):
+                return
+        elif not isinstance(self.size, int):
+            return
+        if self.size is None:
+            print("no size")  # error: [unreachable-by-inference]
+```
+
 This doesn't apply if the attribute's possible values are all handled:
 
 ```py
@@ -719,6 +868,108 @@ def main() -> None:
         print("writing output")
 ```
 
+## Incorrect annotations
+
+If a value contradicts the annotation of a variable or an attribute, we don't trust the annotation.
+
+### Default values
+
+In older code, `None` is often the default value of a parameter whose annotation doesn't include it:
+
+```py
+def connect(host: str, retries: int = None) -> None:  # error: [invalid-parameter-default]
+    if retries is None:
+        print("no retries")  # ok
+    if host is None:
+        print("no host")  # error: [unreachable-by-inference]
+
+    def reconnect() -> None:
+        if retries is None:
+            print("no retries")  # ok
+```
+
+### Assignments
+
+```py
+timeout: int = None  # error: [invalid-assignment]
+if timeout is None:
+    print("no timeout")  # ok
+
+class Node:
+    name: str = None  # error: [invalid-assignment]
+    owner: str
+    parent: Node | None = None
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.owner = text
+        self.root: Node = self
+
+    def close(self) -> None:
+        self.owner = ""
+        self.owner = None  # error: [invalid-assignment]
+        self.root = None  # error: [invalid-assignment]
+
+    def describe(self) -> None:
+        if self.name is None:
+            print("no name")  # ok
+        if self.owner is None:
+            print("no owner")  # ok
+        if self.root is None:
+            print("no root")  # ok
+        if self.text is None:
+            print("no text")  # error: [unreachable-by-inference]
+
+def find_root(node: Node) -> None:
+    while node is not None:
+        node = node.parent  # error: [invalid-assignment]
+    print("done")  # ok
+
+def parse(line: str) -> None:
+    key, value = line.split("=")
+    if value is None:
+        print("no value")  # error: [unreachable-by-inference]
+```
+
+The assignment can be in another module:
+
+`defaults.py`:
+
+```py
+port: int = None  # error: [invalid-assignment]
+host: str = "localhost"
+```
+
+`uses_defaults.py`:
+
+```py
+import defaults
+
+if defaults.port is None:
+    print("no port")  # ok
+if defaults.host is None:
+    print("no host")  # error: [unreachable-by-inference]
+```
+
+### Stub files
+
+A stub file uses `...` instead of the actual value, so there is no contradiction:
+
+`settings.pyi`:
+
+```pyi
+name: str = ...
+```
+
+`main.py`:
+
+```py
+import settings
+
+if settings.name is None:
+    print("no name")  # error: [unreachable-by-inference]
+```
+
 ## Overridden methods
 
 A class can check if a subclass overrides a method. ty doesn't know the methods of all subclasses:
@@ -744,6 +995,22 @@ def has_run(plugin: Plugin) -> bool:
     if plugin.run is None:
         return False  # error: [unreachable-by-inference]
     return True
+```
+
+Comparisons of classes don't depend on subclasses either:
+
+```py
+from typing import final
+
+@final
+class Reader: ...
+
+@final
+class Writer: ...
+
+def describe(file: Reader) -> None:
+    if type(file) is Writer:
+        print("a writer")  # error: [unreachable-by-inference]
 ```
 
 ## Compound conditions

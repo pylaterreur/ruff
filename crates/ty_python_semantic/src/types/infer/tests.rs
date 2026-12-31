@@ -1201,6 +1201,74 @@ if value_{index}:
     Ok(())
 }
 
+/// `unreachable-by-inference` checks all definitions of the variables and attributes in a condition.
+/// Conditions on the same variable or attribute share this check, and so do subclasses that inherit
+/// the attribute. Repeating it for each of them would be quadratic, because every condition or
+/// subclass can come with another definition.
+#[test]
+fn unreachable_code_shares_untrusted_definitions() -> anyhow::Result<()> {
+    let repetitions = 100;
+    let names = format!(
+        "def f(value: int):\n{}",
+        "    if value is None:\n        print(value)\n    value = abs(value)\n".repeat(repetitions)
+    );
+    let attributes = format!(
+        "class C:\n    value: int\n\ndef f(c: C):\n{}",
+        "    if c.value is None:\n        print(c)\n".repeat(repetitions)
+    );
+    let mut inherited_attributes =
+        "class C:\n    def __init__(self):\n        self.value: int = 0\n".to_string();
+    for index in 0..repetitions {
+        write!(
+            inherited_attributes,
+            r#"
+class D{index}(C):
+    def check(self):
+        if self.value is None:
+            print(self)
+"#
+        )?;
+    }
+
+    for (source, query_name) in [
+        (names, "symbol_has_untrusted_definition"),
+        (attributes, "attribute_has_untrusted_definition"),
+        (
+            inherited_attributes,
+            "class_attribute_has_untrusted_definition",
+        ),
+    ] {
+        let registry = crate::default_lint_registry();
+        let mut rules = RuleSelection::from_registry(registry);
+        rules.enable(
+            registry.get("unreachable-by-inference")?,
+            Severity::Warning,
+            LintSource::File,
+        );
+        let mut db = TestDbBuilder::new()
+            .with_file("/src/main.py", &source)
+            .with_rule_selection(rules)
+            .build()?;
+        let file = system_path_to_file(&db, "/src/main.py")?;
+        let diagnostics = check_types(&db, program_file(&db, file));
+        assert_eq!(diagnostics.len(), repetitions);
+
+        let events = db.take_salsa_events();
+        let checks = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    salsa::EventKind::WillExecute { database_key }
+                        if db.ingredient_debug_name(database_key.ingredient_index()) == query_name
+                )
+            })
+            .count();
+        assert_eq!(checks, 1, "{query_name}");
+    }
+    Ok(())
+}
+
 /// Test that a symbol known to be unbound in a scope does not still trigger cycle-causing
 /// reachability-constraint checks in that scope.
 #[test]
