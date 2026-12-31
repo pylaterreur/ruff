@@ -157,6 +157,25 @@ import typed.nested.grandchild  # ok
 from typed import nested, value  # ok
 ```
 
+The file can contain `partial`, although only stub packages need this:
+
+`/.venv/<path-to-site-packages>/incomplete/py.typed`:
+
+```text
+partial
+```
+
+`/.venv/<path-to-site-packages>/incomplete/__init__.py`:
+
+```py
+```
+
+`uses_incomplete.py`:
+
+```py
+import incomplete  # ok
+```
+
 ### Stub packages
 
 Stub packages don't need a `py.typed` file.
