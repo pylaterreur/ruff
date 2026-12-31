@@ -475,6 +475,17 @@ error[non-overlapping-comparison]: Comparison between types that only have `None
    |           Has type `int | None`
 ```
 
+The two types can also be aliases:
+
+```py
+type MaybeNumber = int | None
+type MaybeName = str | None
+
+def optional_aliases(number: MaybeNumber, name: MaybeName) -> None:
+    # error: [non-overlapping-comparison] "Comparison between types `MaybeNumber` and `MaybeName`, which only have `None` in common"
+    print(number == name)
+```
+
 ## `NotImplemented`
 
 By convention, a method like `__eq__` is annotated as if it never returned `NotImplemented`, so
@@ -563,6 +574,9 @@ def intersections(number_or_name: int | str, value: object, a: A) -> None:
     if not isinstance(value, A):
         print(value == a)
         print(value == 3)
+    if hasattr(a, "name"):
+        print(a == A())
+        print(a == B())  # error: [non-overlapping-comparison]
 ```
 
 ## Numbers
@@ -650,6 +664,21 @@ def subclasses(header: Header, body: Body, array_: bytearray) -> None:
     print(header is body)  # error: [non-overlapping-comparison]
 ```
 
+A `bytearray` can be equal to an object that implements a protocol, even if it doesn't implement the
+protocol itself:
+
+```py
+from typing import Protocol
+
+class BytesLike(Protocol):
+    def __buffer__(self, flags: int, /) -> memoryview: ...
+    def capitalize(self) -> bytes: ...
+
+def bytes_likes(bytes_like: BytesLike, array_: bytearray) -> None:
+    print(bytes_like == array_)
+    print(bytes_like is array_)  # error: [non-overlapping-comparison]
+```
+
 ## Containers
 
 Two containers overlap if their elements do. This means that the rule reports a comparison between
@@ -673,6 +702,9 @@ def lists(
     print(integer_sequence == (1, 2, 3))
     print(integer_sequence == names)  # error: [non-overlapping-comparison]
     print(integer_sequence == "foo")  # error: [non-overlapping-comparison]
+
+def nested_lists(integers: list[list[list[int]]], names: list[list[list[str]]]) -> None:
+    print(integers == names)  # error: [non-overlapping-comparison]
 ```
 
 `list`, `tuple`, `set`, `deque` and `range` objects are never equal to each other, and neither are
@@ -714,6 +746,7 @@ def tuples(
     at_least_one: tuple[int, *tuple[str, ...]],
 ) -> None:
     print(one == two)  # error: [non-overlapping-comparison]
+    print(one is two)  # error: [non-overlapping-comparison]
     print(two == one_name)  # error: [non-overlapping-comparison]
     print(many == names)  # error: [non-overlapping-comparison]
     print(names == two)  # error: [non-overlapping-comparison]
@@ -864,6 +897,7 @@ def literals(mode: Mode, name: str, string: LiteralString, number: Literal[1, 2]
     print(number == 3)  # error: [non-overlapping-comparison]
     print(number == -1)  # error: [non-overlapping-comparison]
     print(number is 3)  # error: [non-overlapping-comparison]
+    print(number is True)  # error: [non-overlapping-comparison]
     print(1 == 2)  # error: [non-overlapping-comparison]
     print(mode == number)  # error: [non-overlapping-comparison]
     print(mode == "r")
@@ -897,6 +931,20 @@ def booleans(flag: bool, true: Literal[True]) -> None:
         print(flag is False)
 ```
 
+The result of a type guard is a `bool`:
+
+```py
+from typing import TypeIs
+
+def is_int(value: object) -> TypeIs[int]:
+    return isinstance(value, int)
+
+def type_guard(value: object) -> None:
+    print(is_int(value) == True)
+    # error: [non-overlapping-comparison] "Comparison between non-overlapping types `bool` and `Literal["yes"]`"
+    print(is_int(value) == "yes")
+```
+
 ty often infers a literal type for a variable whose value could easily change, such as a constant
 that is meant to be edited. The rule only uses the general type of such a value:
 
@@ -918,7 +966,8 @@ def local(flag: bool) -> None:
     print((number, mode) == (2, "a"))
     for suffix in (".py", ".pyi"):
         print(suffix == ".txt")
-    print(mode == b"r")  # error: [non-overlapping-comparison]
+    # error: [non-overlapping-comparison] "Comparison between non-overlapping types `str` and `Literal[b"r"]`"
+    print(mode == b"r")
 ```
 
 This also makes the rule independent of the Python version and platform that ty assumes:
