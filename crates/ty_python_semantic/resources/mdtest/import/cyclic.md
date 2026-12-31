@@ -114,30 +114,21 @@ class A: ...
 
 x = 1
 
-# TODO: should not be errors
-# error: [missing-module-member]
-# error: [missing-module-member]
 from module import A, x
 
-# TODO: should be `<class 'A'>`
-reveal_type(A)  # revealed: Unknown
-# TODO: should be `Literal[1]`
-reveal_type(x)  # revealed: Unknown
+reveal_type(A)  # revealed: <class 'A'>
+reveal_type(x)  # revealed: Literal[1]
 
 x = "a"
 
-# TODO: should not be an error
-# error: [missing-module-member]
 from module import x
 
-# TODO: should be `Literal["a"]`
-reveal_type(x)  # revealed: Unknown
+reveal_type(x)  # revealed: Literal["a"]
 
 if coinflip():
     y = 1
 
-# TODO: should be a `possibly-missing-import` error
-# error: [missing-module-member]
+# error: [possibly-missing-import]
 from module import y
 
 # TODO: this works at runtime, but looking up the public type of `A` can lead to a cycle if the
@@ -159,15 +150,10 @@ A name that is already bound takes precedence over a submodule of the same name.
 
 ```py
 from .implementation import coinflip, helper, name
-
-# TODO: should not be an error
-# error: [missing-module-member]
 from . import helper, name
 
-# TODO: should be `def helper() -> int`
-reveal_type(helper)  # revealed: <module 'package.helper'>
-# TODO: should be `str`
-reveal_type(name)  # revealed: Unknown
+reveal_type(helper)  # revealed: def helper() -> int
+reveal_type(name)  # revealed: str
 
 if coinflip():
     from .implementation import possibly_bound

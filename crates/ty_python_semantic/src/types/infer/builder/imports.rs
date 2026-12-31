@@ -10,7 +10,7 @@ use crate::{
     diagnostic::LintEnabled,
     place::{
         Definedness, GlobalDeclarations, Place, PlaceAndQualifiers, Provenance, TypeOrigin,
-        module_may_define_getattr,
+        module_may_define_getattr, place_from_bindings,
     },
     reachability::evaluate_reachability_with_cache,
     types::{
@@ -497,7 +497,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             &alias.name.id
         };
 
-        let member = self.resolve_import_from_member(module, alias, name);
+        let member = self.resolve_import_from_member(module, alias, definition, name);
         let (ty, provenance) = match member.place {
             Place::Defined(place) => (place.ty, place.provenance),
             Place::Undefined => (Type::unknown(), Provenance::Unknown),
@@ -561,6 +561,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         &self,
         module: Module<'db>,
         alias: &ast::Alias,
+        definition: Definition<'db>,
         name: &str,
     ) -> PlaceAndQualifiers<'db> {
         let db = self.db();
@@ -571,18 +572,33 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         // Avoid looking up attributes on a module if a module imports from itself
         // at the module-global scope, where the import definition itself is one of the
         // bindings for the symbol being looked up, which would cause a query cycle.
+        // At runtime, the import reads the value that the symbol has at that point.
         //
         // In nested scopes (e.g. function bodies), the module's global-scope definitions
         // are resolved independently, so there is no cycle risk and the lookup is safe.
-        let skip_self_referential_member_lookup =
-            Some(self.file()) == module.file(db) && self.scope().file_scope_id(db).is_global();
+        let file_scope_id = self.scope().file_scope_id(db);
+        let is_self_import = Some(self.file()) == module.file(db) && file_scope_id.is_global();
+        let is_renamed = alias
+            .asname
+            .as_ref()
+            .is_some_and(|asname| asname.id != name);
+        let previous_binding = if is_self_import && !is_renamed {
+            let use_def = self.index.use_def_map(db, file_scope_id);
+            let bindings = use_def.bindings_at_definition(definition);
+            place_from_bindings(db, self.program_environment(), bindings).place
+        } else {
+            Place::Undefined
+        };
+        if previous_binding.is_definitely_bound() {
+            return previous_binding.into();
+        }
 
         // Although it isn't the runtime semantics, we go to some trouble to prioritize a submodule
         // over module `__getattr__`, because that's what other type checkers do.
         let mut from_module_getattr = None;
 
         // First try loading the requested attribute from the module.
-        if !skip_self_referential_member_lookup {
+        if !is_self_import {
             // The index records every ancestor of an explicit import. If the package is
             // absent, no explicitly imported child can shadow one of its attributes.
             // A missing attribute still falls back to submodule resolution below.
@@ -617,6 +633,10 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             .and_then(|submodule_name| self.module_type_from_name(submodule_name))
         {
             return Place::bound(submodule_type).into();
+        }
+
+        if !previous_binding.is_undefined() {
+            return previous_binding.into();
         }
 
         if let Some((member, error)) = from_module_getattr {
