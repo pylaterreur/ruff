@@ -4,6 +4,8 @@
 //! cause, and other errors produce the same type. For a name with an unknown value, we therefore
 //! follow its definitions, through re-exports and assignments, to look for such an import.
 
+use std::cmp::Ordering;
+
 use ruff_db::diagnostic::{Annotation, Span};
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_python_ast as ast;
@@ -218,9 +220,10 @@ fn unresolved_import<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Optio
         DefinitionKind::NestedBindings(nested) => {
             return nested
                 .visible_binding_sources(db, semantic_index(db, file), definition.file_scope(db))
-                .find_map(|bindings| {
+                .filter_map(|bindings| {
                     first_unresolved_import(db, &DefinitionResolution::from_bindings(db, bindings))
-                });
+                })
+                .min_by(|left, right| compare_imports(db, *left, *right));
         }
         _ => return None,
     };
@@ -287,14 +290,22 @@ impl<'db> Evaluation<'_, 'db> {
             ast::Expr::Attribute(attribute) => self.find_unresolved_name(&attribute.value),
             ast::Expr::Subscript(subscript) => self.find_unresolved_name(&subscript.value),
             ast::Expr::Call(call) => self.find_unresolved_name(&call.func),
-            ast::Expr::BinOp(binary) => self
-                .find_unresolved_name(&binary.left)
-                .or_else(|| self.find_unresolved_name(&binary.right)),
-            ast::Expr::If(conditional) => self
-                .find_unresolved_name(&conditional.body)
-                .or_else(|| self.find_unresolved_name(&conditional.orelse)),
+            ast::Expr::BinOp(binary) => self.first_unresolved_name([&binary.left, &binary.right]),
+            ast::Expr::If(conditional) => {
+                self.first_unresolved_name([&conditional.body, &conditional.orelse])
+            }
             _ => None,
         }
+    }
+
+    fn first_unresolved_name<'ast>(
+        &self,
+        alternatives: [&'ast ast::Expr; 2],
+    ) -> Option<(&'ast ast::Expr, Definition<'db>)> {
+        alternatives
+            .into_iter()
+            .filter_map(|expression| self.find_unresolved_name(expression))
+            .min_by(|(_, left), (_, right)| compare_imports(self.db, *left, *right))
     }
 
     /// Returns the unresolved import that makes the value of a dotted name unknown, if any.
@@ -356,5 +367,28 @@ fn first_unresolved_import<'db>(
     resolution
         .definitions()
         .iter()
-        .find_map(|definition| unresolved_import(db, *definition))
+        .filter_map(|definition| unresolved_import(db, *definition))
+        .min_by(|left, right| compare_imports(db, *left, *right))
+}
+
+/// Compares unresolved imports by path and position.
+///
+/// If modules import each other, the order in which [`unresolved_import`] finds these imports
+/// depends on which module is checked first. The smallest one doesn't.
+fn compare_imports<'db>(
+    db: &'db dyn Db,
+    left: Definition<'db>,
+    right: Definition<'db>,
+) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    let position = |import: Definition<'db>| {
+        let module = parsed_module(db, import.python_file(db)).load(db);
+        (
+            import.file(db).path(db).as_str(),
+            import.kind(db).target_range(&module).start(),
+        )
+    };
+    position(left).cmp(&position(right))
 }
