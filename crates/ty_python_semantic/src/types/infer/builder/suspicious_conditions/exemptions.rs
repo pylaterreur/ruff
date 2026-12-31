@@ -490,16 +490,20 @@ impl<'db> ConditionDefinitionInfo<'db> {
     /// Only imports can resolve to another definition. For other bindings, the guard query
     /// already caches everything we need to follow an assignment chain.
     fn from_binding(db: &'db dyn Db, definition: Definition<'db>) -> Self {
-        if definition.kind(db).is_import() {
-            return imported_condition_definition_info(db, definition);
-        }
-
-        Self {
-            provenance: Provenance::SingleDefinition(definition),
-            contains_special_cased_condition: definition_contains_special_cased_condition(
-                db, definition,
-            ),
-        }
+        let mut info = if definition.kind(db).is_import() {
+            imported_condition_definition_info(db, definition)
+        } else {
+            Self {
+                provenance: Provenance::SingleDefinition(definition),
+                contains_special_cased_condition: definition_contains_special_cased_condition(
+                    db, definition,
+                ),
+            }
+        };
+        info.contains_special_cased_condition |=
+            has_type_checking_alternative(db, definition.scope(db), definition.place(db))
+                && is_in_type_checking_block(db, definition);
+        info
     }
 
     /// Follow only bindings retained at the read. Keep environment-dependent alternatives even
@@ -523,7 +527,10 @@ impl<'db> ConditionDefinitionInfo<'db> {
         let contains_special_cased_condition = definitions
             .iter()
             .filter_map(ResolvedDefinition::definition)
-            .any(|definition| definition_contains_special_cased_condition(db, definition));
+            .any(|definition| {
+                definition_contains_special_cased_condition(db, definition)
+                    || has_type_checking_alternative(db, definition.scope(db), definition.place(db))
+            });
 
         let provenance = match definitions {
             [] => Provenance::Unknown,
@@ -837,6 +844,53 @@ fn definition_contains_special_cased_condition<'db>(
             }
         })
     })
+}
+
+/// Whether a place has a definition in an `if TYPE_CHECKING` block and an assignment outside of it.
+///
+/// Type checkers use the definition, but the place has the assigned value at runtime:
+///
+/// ```python
+/// if TYPE_CHECKING:
+///     import ssl
+/// else:
+///     ssl = None
+/// ```
+///
+/// Reachability constraints do not record this guard, because it is resolved during indexing.
+#[salsa::tracked(returns(copy), heap_size = ruff_memory_usage::heap_size)]
+fn has_type_checking_alternative<'db>(
+    db: &'db dyn Db,
+    scope: ScopeId<'db>,
+    place: ScopedPlaceId,
+) -> bool {
+    let use_def = use_def_map(db, scope);
+    let bindings = || {
+        use_def
+            .reachable_bindings(place)
+            .filter_map(|binding| binding.binding.definition())
+    };
+    let declarations = use_def
+        .reachable_declarations(place)
+        .filter_map(|declaration| declaration.declaration.definition());
+
+    bindings()
+        .chain(declarations)
+        .any(|definition| is_in_type_checking_block(db, definition))
+        && bindings().any(|definition| {
+            matches!(
+                definition.kind(db),
+                DefinitionKind::Assignment(_) | DefinitionKind::AnnotatedAssignment(_)
+            ) && !is_in_type_checking_block(db, definition)
+        })
+}
+
+fn is_in_type_checking_block<'db>(db: &'db dyn Db, definition: Definition<'db>) -> bool {
+    let module = parsed_module(db, definition.python_file(db)).load(db);
+    semantic_index(db, definition.program_file(db)).is_in_type_checking_block(
+        definition.file_scope(db),
+        definition.kind(db).target_range(&module),
+    )
 }
 
 /// Summarize environment provenance for a reachability node and all its descendants.

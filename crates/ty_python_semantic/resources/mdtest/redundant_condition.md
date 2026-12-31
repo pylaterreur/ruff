@@ -5701,6 +5701,126 @@ if fixed:  # error: [redundant-condition] "Nonempty string `fixed` is always tru
     pass
 ```
 
+## Names with another value at runtime
+
+A name can be defined in an `if TYPE_CHECKING` block for type checkers, but have another value at
+runtime. Conditions on this name are exempt, whether the definition is an import, a function, a
+class or an assignment:
+
+`compat.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import ssl
+    from json import loads
+
+    class Shape: ...
+
+    def area() -> int: ...
+
+    limit = 1
+else:
+    ssl = loads = Shape = area = limit = None
+
+if ssl is None:  # ok
+    pass
+if loads:  # ok
+    pass
+if Shape is None:  # ok
+    pass
+if area:  # ok
+    pass
+if limit is None:  # ok
+    pass
+
+def function():
+    if ssl is None:  # ok
+        pass
+    if loads:  # ok
+        pass
+```
+
+The assignment can also precede the block, or be in an `if not TYPE_CHECKING` block:
+
+`other_guards.py`:
+
+```py
+import typing
+
+loads = None
+if typing.TYPE_CHECKING:
+    from json import loads
+
+if not typing.TYPE_CHECKING:
+    dumps = None
+else:
+    from json import dumps
+
+if loads is None:  # ok
+    pass
+if dumps is None:  # ok
+    pass
+```
+
+This also applies to names that are imported from another module:
+
+`uses_compat.py`:
+
+```py
+import compat
+from compat import limit, loads
+
+if loads:  # ok
+    pass
+if limit is None:  # ok
+    pass
+if compat.loads:  # ok
+    pass
+```
+
+A condition is not exempt if the name has been assigned again:
+
+`assigned_again.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    limit = 1
+else:
+    limit = None
+
+limit = 2
+
+if limit is None:  # error: [redundant-condition-strict] "Condition `limit is None` is always false"
+    pass
+```
+
+A name that is only imported in an `if TYPE_CHECKING` block has no other value, for example if the
+module loads it lazily:
+
+`lazy.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from json import JSONDecoder
+
+def __getattr__(name: str): ...
+```
+
+`uses_lazy.py`:
+
+```py
+from lazy import JSONDecoder
+
+if JSONDecoder is None:  # error: [redundant-condition-strict] "Condition `JSONDecoder is None` is always false"
+    pass
+```
+
 ## Environment-dependent constants in bundled stubs
 
 The default pickle protocol changed in Python 3.14, and the value of `os.SEEK_HOLE` varies by
