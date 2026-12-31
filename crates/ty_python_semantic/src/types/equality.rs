@@ -25,6 +25,7 @@ use super::{
 };
 
 mod enums;
+pub(super) mod overlap;
 
 pub(crate) use self::enums::enum_has_distinct_member_equality;
 use self::enums::evaluate_enum_comparison;

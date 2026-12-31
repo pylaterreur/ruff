@@ -382,6 +382,8 @@ if DEBUGGING:  # error: [redundant-condition-strict]
 
 ## See also
 
+- `non-overlapping-comparison` detects comparisons between unrelated types, whether or not they are
+    used as a condition
 - `truthiness-test-of-callable` detects suspicious boolean tests where `Callable`-typed variables
     are tested for their truthiness
 - `truthiness-test-of-iterable` detects suspicious boolean tests where `Iterable`-typed variables

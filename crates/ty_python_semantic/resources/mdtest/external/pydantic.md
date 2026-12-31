@@ -7,6 +7,10 @@ python-platform = "linux"
 
 [project]
 dependencies = ["pydantic==2.14.4", "pydantic-settings==2.16.4"]
+
+[rules]
+# Tested in "Comparisons between unrelated models" below. Off by default.
+non-overlapping-comparison = "error"
 ```
 
 ## Basic model
@@ -1640,6 +1644,37 @@ class Disabled(Custom, frozen=True):
 accepts_hashable(Custom())
 reveal_type(Inherited().__hash__())  # revealed: Literal[7]
 accepts_hashable(Disabled())  # error: [invalid-argument-type]
+```
+
+## Comparisons between unrelated models
+
+Pydantic defines `BaseModel.__eq__` under `if not TYPE_CHECKING`, so ty cannot see it. Two instances
+of unrelated models are never equal, but the diagnostic should not claim that the models have no
+`__eq__` method:
+
+```py
+from pydantic import BaseModel
+
+class User(BaseModel):
+    name: str
+
+class Group(BaseModel):
+    name: str
+
+def compare(user: User, other_user: User, group: Group) -> None:
+    print(user == other_user)
+    print(user == group)  # snapshot: non-overlapping-comparison
+```
+
+```snapshot
+error[non-overlapping-comparison]: Comparison between non-overlapping types
+  --> src/mdtest_snippet.py:11:11
+   |
+11 |     print(user == group)  # snapshot: non-overlapping-comparison
+   |           ----^^^^-----
+   |           |       |
+   |           |       Has type `Group`
+   |           Has type `User`
 ```
 
 ## Frozen models and protocols

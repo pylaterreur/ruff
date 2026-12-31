@@ -1186,6 +1186,12 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
             return operand_result;
         };
 
+        if let ast::Expr::Compare(compare) = test.expression
+            && self.reports_non_overlapping_comparison(compare)
+        {
+            return ConditionCheckResult::SUPPRESS_ALL;
+        }
+
         if preference == BooleanDiagnosticPreference::EnclosingCondition
             && matches!(
                 &condition.kind,

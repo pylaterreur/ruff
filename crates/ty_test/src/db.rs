@@ -398,6 +398,8 @@ fn mdtest_rule_selection(rules: Option<&Rules>, required_rule: Option<&str>) -> 
         "non-exhaustive-match",
         // This opt-in rule would report diagnostics in many unrelated narrowing tests.
         "unreachable-by-inference",
+        // This opt-in rule would report many of the comparisons that test comparison semantics.
+        "non-overlapping-comparison",
     ];
 
     let registry = mdtest_lint_registry();

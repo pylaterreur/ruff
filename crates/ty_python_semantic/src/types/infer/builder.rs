@@ -190,6 +190,7 @@ mod legacy_typevar;
 mod named_tuple;
 mod new_class;
 mod non_exhaustive_match;
+mod non_overlapping_comparison;
 mod paramspec_validation;
 mod post_inference;
 mod subscript;
@@ -11849,6 +11850,10 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                         range,
                     ),
                 };
+                if comparison.is_ok() {
+                    builder.report_non_overlapping_comparison(left, *op, right);
+                }
+
                 let ty = comparison.unwrap_or_else(|error| {
                     report_unsupported_comparison(
                         &builder.context,
