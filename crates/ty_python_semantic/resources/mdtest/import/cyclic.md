@@ -37,8 +37,7 @@ See: <https://github.com/astral-sh/ty/issues/113>
 ```py
 from pkg.sub import A
 
-# TODO: This should be `<class 'A'>`
-reveal_type(A)  # revealed: Divergent
+reveal_type(A)  # revealed: <class 'A'>
 ```
 
 `pkg/outer.py`:
@@ -72,10 +71,8 @@ that name. The parent package always runs first, so its `config` takes precedenc
 ```py
 from package import function, submodule
 
-# TODO: should be `def function() -> int`
-reveal_type(function)  # revealed: Divergent
-# TODO: should be `<module 'package.submodule'>`
-reveal_type(submodule)  # revealed: Divergent
+reveal_type(function)  # revealed: def function() -> int
+reveal_type(submodule)  # revealed: <module 'package.submodule'>
 ```
 
 `package/__init__.py`:
@@ -108,12 +105,9 @@ from .user import config, function
 ```py
 from package import config, function, submodule as renamed
 
-# TODO: should be `<module 'package.config'>`
-reveal_type(config)  # revealed: Divergent
-# TODO: should be `def function() -> int`
-reveal_type(function)  # revealed: Divergent
-# TODO: should be `<module 'package.submodule'>`
-reveal_type(renamed)  # revealed: Divergent
+reveal_type(config)  # revealed: <module 'package.config'>
+reveal_type(function)  # revealed: def function() -> int
+reveal_type(renamed)  # revealed: <module 'package.submodule'>
 ```
 
 `package/conditional.py`:
@@ -151,10 +145,8 @@ x = 1
 
 from b import submodule, x
 
-# TODO: should be `Literal[1]`
-reveal_type(x)  # revealed: Divergent
-# TODO: should be `<module 'a.submodule'>`
-reveal_type(submodule)  # revealed: Divergent
+reveal_type(x)  # revealed: Literal[1]
+reveal_type(submodule)  # revealed: <module 'a.submodule'>
 ```
 
 `b/__init__.py`:
@@ -164,10 +156,8 @@ x = "b"
 
 from a import submodule, x
 
-# TODO: should be `Literal["b"]`
-reveal_type(x)  # revealed: Divergent
-# TODO: should be `<module 'b.submodule'>`
-reveal_type(submodule)  # revealed: Divergent
+reveal_type(x)  # revealed: Literal["b"]
+reveal_type(submodule)  # revealed: <module 'b.submodule'>
 ```
 
 `a/submodule.py`:

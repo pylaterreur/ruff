@@ -1,16 +1,21 @@
+use std::collections::VecDeque;
+
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast as ast;
 use ruff_text_size::{Ranged, TextRange};
+use rustc_hash::FxHashSet;
 use ty_module_resolver::{
-    Module, ModuleName, ModuleNameResolutionError, ModuleResolveMode, resolve_module, search_paths,
+    Module, ModuleName, ModuleNameResolutionError, ModuleResolveMode, file_to_module,
+    resolve_module, resolve_module_for_import_from, search_paths,
 };
 
 use crate::{
-    TypeQualifiers, add_inferred_python_version_hint_to_diagnostic,
+    Db, TypeQualifiers, add_inferred_python_version_hint_to_diagnostic,
     dependency::{DependencyProjectKind, missing_direct_dependency},
     diagnostic::LintEnabled,
     place::{
         Definedness, GlobalDeclarations, Place, PlaceAndQualifiers, Provenance, TypeOrigin,
-        module_may_define_getattr,
+        module_may_define_getattr, place_from_bindings,
     },
     reachability::evaluate_reachability_with_cache,
     types::{
@@ -24,7 +29,14 @@ use crate::{
         infer_definition_types,
     },
 };
-use ty_python_core::definition::Definition;
+use ty_python_core::{
+    ProgramFile,
+    definition::{Definition, DefinitionKind},
+    global_scope, place_table,
+    scope::ScopeId,
+    symbol::ScopedSymbolId,
+    use_def_map,
+};
 
 impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
     /// Binds an imported value without declaring its type, while preserving inherited `Final`
@@ -497,7 +509,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             &alias.name.id
         };
 
-        let member = self.resolve_import_from_member(module, alias, name);
+        let member = self.resolve_import_from_member(module, alias, definition, name);
         let (ty, provenance) = match member.place {
             Place::Defined(place) => (place.ty, place.provenance),
             Place::Undefined => (Type::unknown(), Provenance::Unknown),
@@ -561,6 +573,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         &self,
         module: Module<'db>,
         alias: &ast::Alias,
+        definition: Definition<'db>,
         name: &str,
     ) -> PlaceAndQualifiers<'db> {
         let db = self.db();
@@ -601,8 +614,14 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 .contains(TypeQualifiers::FROM_MODULE_GETATTR)
             {
                 from_module_getattr = Some((member, error));
-            } else if !member.is_undefined() {
-                return member;
+            } else if let Place::Defined(place) = member.place {
+                return match self.resolve_circular_import(definition, place.ty) {
+                    Place::Defined(value) => {
+                        Place::Defined(value.with_definedness(place.definedness))
+                            .with_qualifiers(member.qualifiers)
+                    }
+                    Place::Undefined => member,
+                };
             }
         }
 
@@ -787,6 +806,127 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             module,
         );
     }
+
+    /// Returns the value of an import that only leads back to the symbol that it binds:
+    ///
+    /// ```python
+    /// # package/__init__.py
+    /// from package.a import name
+    /// from package.b import name
+    ///
+    /// # package/b.py
+    /// from package import name
+    /// ```
+    ///
+    /// The other modules run before the import is complete, so they see the value that the symbol
+    /// has at that point. If it has none, they import the submodule of that name.
+    fn resolve_circular_import(
+        &self,
+        definition: Definition<'db>,
+        imported_ty: Type<'db>,
+    ) -> Place<'db> {
+        let db = self.db();
+        let use_def = self.index.use_def_map(db, definition.file_scope(db));
+        let previous_bindings = use_def.bindings_at_definition(definition);
+
+        // Avoid following most imports. Without a previous binding, the submodule is only needed
+        // if no other module provides a value. The type is then `Divergent` or another submodule.
+        if previous_bindings.is_unbound()
+            && !matches!(imported_ty, Type::Divergent(_) | Type::ModuleLiteral(_))
+        {
+            return Place::Undefined;
+        }
+
+        if !import_leads_back_to_own_symbol(db, definition) {
+            return Place::Undefined;
+        }
+
+        let previous = place_from_bindings(db, self.program_environment(), previous_bindings);
+        if !previous.place.is_undefined() {
+            return previous.place;
+        }
+
+        let submodule_name = place_table(db, definition.scope(db))
+            .place(definition.place(db))
+            .as_symbol()
+            .and_then(|symbol| ModuleName::new(symbol.name()));
+        file_to_module(db, self.program_file().resolver_file(db))
+            .zip(submodule_name)
+            .and_then(|(module, submodule_name)| {
+                self.module_type_from_name(&module.name(db).join(&submodule_name))
+            })
+            .map_or(Place::Undefined, Place::bound)
+    }
+}
+
+/// Returns `true` if a `from` or `*` import only leads back to the symbol that it binds.
+///
+/// Returns `false` if the import leads to a parent package. Parent packages always run first, so
+/// the value depends on the import in the parent package.
+///
+/// This follows import statements without inferring the types of any bindings. The answer must not
+/// depend on the module in which type inference happens to enter the cycle.
+#[salsa::tracked(returns(copy), heap_size=ruff_memory_usage::heap_size)]
+fn import_leads_back_to_own_symbol<'db>(db: &'db dyn Db, definition: Definition<'db>) -> bool {
+    let own_module = file_to_module(db, definition.program_file(db).resolver_file(db));
+    let own_symbol = (definition.scope(db), definition.place(db));
+    let mut leads_back = false;
+    let mut visited = FxHashSet::default();
+    let mut pending = VecDeque::from([definition]);
+
+    while let Some(import) = pending.pop_front() {
+        let Some((module, scope, symbol)) = imported_symbol(db, import) else {
+            return false;
+        };
+        if own_symbol == (scope, symbol.into()) {
+            leads_back = true;
+        } else if own_module
+            .is_some_and(|own_module| own_module.name(db).relative_to(module.name(db)).is_some())
+        {
+            return false;
+        } else if visited.insert((scope, symbol)) {
+            pending.extend(
+                use_def_map(db, scope)
+                    .end_of_scope_symbol_bindings(symbol)
+                    .filter_map(|binding| binding.binding.definition()),
+            );
+        }
+    }
+
+    leads_back
+}
+
+/// Returns the global symbol that a `from` or `*` import refers to, along with its module.
+fn imported_symbol<'db>(
+    db: &'db dyn Db,
+    definition: Definition<'db>,
+) -> Option<(Module<'db>, ScopeId<'db>, ScopedSymbolId)> {
+    // Avoid loading the AST of a module that only defines the symbol.
+    let kind = definition.kind(db);
+    if !kind.is_import() {
+        return None;
+    }
+
+    let file = definition.program_file(db);
+    let parsed = parsed_module(db, file.python_file(db)).load(db);
+    let (import, name) = match kind {
+        DefinitionKind::ImportFrom(import) => {
+            (import.import(&parsed), &import.alias(&parsed).name.id)
+        }
+        DefinitionKind::StarImport(import) => (
+            import.import(&parsed),
+            place_table(db, definition.scope(db))
+                .symbol(import.symbol_id())
+                .name(),
+        ),
+        _ => return None,
+    };
+
+    let module = resolve_module_for_import_from(db, file.as_importing_file(db), import)?;
+    let module_file = ProgramFile::new(db, module.file(db)?, file.program(db));
+    let scope = global_scope(db, module_file);
+    let symbol = place_table(db, scope).symbol_id(name)?;
+    Some((module, scope, symbol))
 }
 
 fn format_import_from_module(level: u32, module: Option<&str>) -> String {
