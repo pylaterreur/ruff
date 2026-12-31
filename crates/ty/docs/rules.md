@@ -8477,8 +8477,8 @@ This rule does not report code that appears to be unreachable on purpose:
     in its block and the only `yield` in the function.
 
 It also does not report code if the condition that makes it unreachable depends on a value that can
-easily be different at runtime. A module can have a constant that turns a feature on or off, and a
-call can change an attribute:
+easily be different at runtime. A module can have a constant that turns a feature on or off, a call
+can change an attribute, and a default value can contradict the annotation of its parameter:
 
 ```py
 VERBOSE = False
@@ -8490,7 +8490,9 @@ class Reader:
     def read(self) -> None:
         self.done = True
 
-    def close(self) -> None:
+    def close(self, timeout: int = None) -> None:  # error: [invalid-parameter-default]
+        if timeout is None:
+            print("No timeout")  # no diagnostic
         self.done = False
         self.read()
         if self.done and VERBOSE:

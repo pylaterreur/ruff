@@ -19,6 +19,7 @@
 
 use ruff_db::parsed::parsed_module;
 use ruff_db::source::source_text;
+use ruff_python_ast::name::Name;
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::{self as ast, AnyNodeRef, find_node::covering_node, helpers::any_over_expr};
 use ruff_text_size::{Ranged, TextRange};
@@ -30,7 +31,7 @@ use ty_python_core::place::PlaceExpr;
 use ty_python_core::predicate::{PredicateNode, ScopedPredicateId};
 use ty_python_core::scope::ScopeId;
 use ty_python_core::symbol::ScopedSymbolId;
-use ty_python_core::{Truthiness, place_table, semantic_index};
+use ty_python_core::{Truthiness, place_table, receiver_attribute_places, semantic_index};
 
 use super::TypeInferenceBuilder;
 use super::suspicious_conditions::{
@@ -41,9 +42,13 @@ use crate::Db;
 use crate::diagnostic::LintEnabled;
 use crate::place_load::{PlaceLoadMode, PlaceLoadResolver, PlaceLoadSourceKind};
 use crate::reachability::{evaluate_reachability_with_cache, unreachability_cause};
-use crate::types::definition_resolution::find_symbol_in_scope;
+use crate::types::definition_resolution::{
+    ResolvedDefinition, definitions_for_attribute, find_symbol_in_scope,
+};
 use crate::types::diagnostic::UNREACHABLE_BY_INFERENCE;
-use crate::types::{CallableType, Type, UnionType, binding_type};
+use crate::types::infer::infer_function_default_types;
+use crate::types::{CallableType, Type, UnionType, binding_type, definition_expression_type};
+use crate::{Program, ProgramEnvironment};
 
 impl<'db> TypeInferenceBuilder<'db, '_> {
     /// Report the unreachable regions in the body of a scope.
@@ -218,6 +223,12 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                     let is_enum_member = object.is_class_literal() && ty.is_enum_literal();
                     let is_enum_member_attribute = object.is_enum_literal();
                     self.is_exact_value(ty) && !is_enum_member && !is_enum_member_attribute
+                        || attribute_has_untrusted_definition(
+                            db,
+                            env.program(db),
+                            object,
+                            attribute.attr.id.clone(),
+                        )
                 }
                 ast::Expr::Subscript(_) => self.is_exact_value(ty),
                 // The type can be that of the default in a call like `options.get("debug", False)`.
@@ -422,7 +433,11 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
 /// definition in this scope.
 ///
 /// Every condition that mentions a variable needs this, and a variable can have many definitions.
-#[salsa::tracked(returns(copy), heap_size = ruff_memory_usage::heap_size)]
+#[salsa::tracked(
+    returns(copy),
+    cycle_initial = |_, _, _, _, _| None,
+    heap_size = ruff_memory_usage::heap_size
+)]
 fn symbol_has_untrusted_definition<'db>(
     db: &'db dyn Db,
     scope: ScopeId<'db>,
@@ -440,21 +455,125 @@ fn symbol_has_untrusted_definition<'db>(
     )
 }
 
-/// Whether `definition` shows that a variable can have a value that its type excludes.
+/// Whether a definition of the attribute `name` of `object` is untrusted.
+#[salsa::tracked(
+    returns(copy),
+    cycle_initial = |_, _, _, _, _, _| false,
+    heap_size = ruff_memory_usage::heap_size
+)]
+// Salsa copies this attribute to both the query wrapper and its inner function. The wrapper
+// consumes `name`, so `#[expect]` would produce an unfulfilled lint expectation there.
+#[allow(clippy::needless_pass_by_value, reason = "Salsa owns the query key")]
+fn attribute_has_untrusted_definition<'db>(
+    db: &'db dyn Db,
+    program: Program<'db>,
+    object: Type<'db>,
+    name: Name,
+) -> bool {
+    let env = ProgramEnvironment::from_program(program);
+    definitions_for_attribute(db, &env, object, &name)
+        .iter()
+        .filter_map(ResolvedDefinition::definition)
+        .any(|definition| {
+            let index = semantic_index(db, definition.program_file(db));
+            let class = index
+                .ancestor_scopes(definition.file_scope(db))
+                .find(|(_, scope)| scope.kind().is_class());
+            match class {
+                Some((class, _)) => class_attribute_has_untrusted_definition(
+                    db,
+                    index.scope_id(class),
+                    name.clone(),
+                ),
+                None => is_untrusted_definition(db, definition),
+            }
+        })
+}
+
+/// Whether a definition of the attribute `name` in the body or a method of `class` is untrusted.
 ///
-/// A definition in an `if TYPE_CHECKING` block can have an alternative that ty ignores:
+/// Every subclass is another type of object that can have the attribute, and a class can assign it
+/// many times.
+#[salsa::tracked(
+    returns(copy),
+    cycle_initial = |_, _, _, _, _| false,
+    heap_size = ruff_memory_usage::heap_size
+)]
+// See `attribute_has_untrusted_definition`.
+#[allow(clippy::needless_pass_by_value, reason = "Salsa owns the query key")]
+fn class_attribute_has_untrusted_definition<'db>(
+    db: &'db dyn Db,
+    class: ScopeId<'db>,
+    name: Name,
+) -> bool {
+    let is_untrusted_in_body = place_table(db, class)
+        .symbol_id(&name)
+        .and_then(|symbol| symbol_has_untrusted_definition(db, class, symbol))
+        .unwrap_or(false);
+    let index = semantic_index(db, class.program_file(db));
+    is_untrusted_in_body
+        || receiver_attribute_places(db, class, &name).any(|(method, place)| {
+            index
+                .use_def_map(db, method)
+                .reachable_member_bindings(place)
+                .filter_map(|binding| binding.binding.definition())
+                .any(|definition| is_untrusted_definition(db, definition))
+        })
+}
+
+/// Whether `definition` shows that a variable or an attribute can have a value that its type
+/// excludes.
+///
+/// A definition in an `if TYPE_CHECKING` block can have an alternative that ty ignores, and a value
+/// can contradict its annotation:
 ///
 /// ```python
 /// if TYPE_CHECKING:
 ///     import ssl
 /// else:
 ///     ssl = None
+///
+/// def connect(retries: int = None) -> None: ...
 /// ```
 fn is_untrusted_definition<'db>(db: &'db dyn Db, definition: Definition<'db>) -> bool {
+    // Stub files don't contain values.
+    if definition.file(db).is_stub(db) {
+        return false;
+    }
+
     let module = parsed_module(db, definition.python_file(db)).load(db);
-    semantic_index(db, definition.program_file(db)).is_in_type_checking_block(
-        definition.file_scope(db),
-        definition.kind(db).target_range(&module),
+    let index = semantic_index(db, definition.program_file(db));
+    let kind = definition.kind(db);
+    if index.is_in_type_checking_block(definition.file_scope(db), kind.target_range(&module)) {
+        return true;
+    }
+
+    let value_type = match kind {
+        DefinitionKind::Parameter(parameter) => {
+            let Some(default) = parameter.node(&module).default() else {
+                return false;
+            };
+            let Some(function) = definition.scope(db).node(db).as_function() else {
+                return false;
+            };
+            let function = index.expect_single_definition(db, function.node(&module));
+            infer_function_default_types(db, function).expression_type(default)
+        }
+        DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
+            definition_expression_type(db, definition, assignment.value(&module))
+        }
+        DefinitionKind::AnnotatedAssignment(assignment) => {
+            let Some(value) = assignment.value(&module) else {
+                return false;
+            };
+            definition_expression_type(db, definition, value)
+        }
+        _ => return false,
+    };
+    !value_type.is_assignable_to(
+        db,
+        &ProgramEnvironment::from_definition(definition),
+        binding_type(db, definition),
     )
 }
 
