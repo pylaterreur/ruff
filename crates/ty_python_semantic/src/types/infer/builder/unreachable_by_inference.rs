@@ -110,6 +110,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
     /// rule reports.
     fn is_undetermined(&self, predicate: ScopedPredicateId) -> bool {
         let db = self.db();
+        let env = self.program_environment();
         let node = |expression: Expression<'db>| expression.node_ref(db).node(self.module());
         let is_condition_undetermined = |condition| {
             self.trusted_truthiness(condition).is_ambiguous()
@@ -143,8 +144,22 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
             PredicateNode::IsNonEmptyIterable(iterable) => {
                 self.depends_on_untrusted_value(node(iterable))
             }
-            PredicateNode::ContextManagerSuppresses { .. }
-            | PredicateNode::FlowAlternative(_)
+            PredicateNode::ContextManagerSuppresses {
+                expression,
+                is_async,
+            } => {
+                // ty assumes that a context manager doesn't suppress exceptions if `__exit__`
+                // returns `bool | None`, but it can return `True`.
+                let method = if is_async { "__aexit__" } else { "__exit__" };
+                !self
+                    .expression_type(node(expression))
+                    .member(db, env, method)
+                    .ignore_possibly_undefined()
+                    .is_some_and(|exit| {
+                        self.all_results(exit, is_async, |ty| ty.bool(db, env).is_always_false())
+                    })
+            }
+            PredicateNode::FlowAlternative(_)
             | PredicateNode::IsNonTerminalCall(_)
             | PredicateNode::StarImportPlaceholder(_)
             | PredicateNode::SubjectElementPattern(_) => false,
@@ -394,10 +409,24 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         callee: &ast::Expr,
         is_await: bool,
     ) -> bool {
+        self.type_from_definitions(callee).is_some_and(|callee| {
+            self.all_results(callee, is_await, |ty| {
+                ty.is_equivalent_to(self.db(), self.program_environment(), Type::Never)
+            })
+        })
+    }
+
+    /// Whether `callee` is callable, and everything that it can return satisfies `condition`.
+    fn all_results(
+        &self,
+        callee: Type<'db>,
+        is_await: bool,
+        condition: impl Fn(Type<'db>) -> bool,
+    ) -> bool {
         let db = self.db();
         let env = self.program_environment();
-        self.type_from_definitions(callee)
-            .and_then(|ty| ty.try_upcast_to_callable(db, env))
+        callee
+            .try_upcast_to_callable(db, env)
             .is_some_and(|callables| {
                 callables.signatures(db).into_iter().all(|signature| {
                     let return_ty = if is_await {
@@ -405,7 +434,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                     } else {
                         Some(signature.return_ty)
                     };
-                    return_ty.is_some_and(|ty| ty.is_equivalent_to(db, env, Type::Never))
+                    return_ty.is_some_and(&condition)
                 })
             })
     }
