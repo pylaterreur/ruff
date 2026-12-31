@@ -488,6 +488,68 @@ class Y(Foo): ...
 reveal_type(X() + Y())  # revealed: int
 ```
 
+## Narrowed gradual right-hand operands
+
+Narrowing a value of type `Any` or `Unknown` leaves a type such as `Any & Vector`, which is still
+assignable to every parameter type. This does not mean that the left-hand operand's method supports
+the operand: `int.__mul__` returns `NotImplemented` for a `Vector`, and Python then calls
+`Vector.__rmul__`.
+
+```py
+from typing import Any
+
+class Vector:
+    def __rmul__(self, other: float) -> "Vector":
+        return self
+
+def reflected_method(value: Any):
+    if isinstance(value, Vector):
+        reveal_type(2 * value)  # revealed: Any & Vector
+```
+
+If the known part of the type has no reflected method, the result is as unknown as it was before
+narrowing:
+
+```py
+def unknown_method(value):
+    reveal_type(2 * value)  # revealed: Unknown
+
+    if value is not None:
+        reveal_type(2 * value)  # revealed: Unknown
+
+        total = 0
+        total += value
+        reveal_type(total)  # revealed: Unknown
+
+    if not isinstance(value, str):
+        reveal_type(2 * value)  # revealed: Unknown
+```
+
+The left-hand operand's method is used if it accepts the known part of the type:
+
+```py
+def supported_operand(value: Any):
+    if isinstance(value, int):
+        reveal_type(2 * value)  # revealed: int
+```
+
+If the right-hand operand's method can take precedence, the left-hand operand's method only
+contributes to the result if it accepts the known part of the type:
+
+```py
+class Base:
+    def __add__(self, other: int) -> int:
+        return other
+
+class Child(Base):
+    def __radd__(self, other: Base) -> str:
+        return ""
+
+def subclass(left: Base, right: Any):
+    if isinstance(right, Child):
+        reveal_type(left + right)  # revealed: Any & str
+```
+
 ## Operations involving types with invalid `__bool__` methods
 
 ```py

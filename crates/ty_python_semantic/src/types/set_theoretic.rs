@@ -1501,6 +1501,25 @@ impl<'db> IntersectionType<'db> {
         }
     }
 
+    /// Remove the dynamic elements of the intersection. Return `None` if there are none.
+    ///
+    /// For example, `Any & int` becomes `int`, and `Unknown & ~None` becomes `~None`.
+    pub(super) fn without_dynamic_elements(
+        self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Option<Type<'db>> {
+        if !self.iter_positive(db).any(|ty| ty.is_dynamic()) {
+            return None;
+        }
+        let mut builder = IntersectionBuilder::new(db, env)
+            .positive_elements(self.iter_positive(db).filter(|ty| !ty.is_dynamic()));
+        for ty in self.iter_negative(db) {
+            builder.add_negative_in_place(ty);
+        }
+        Some(builder.build())
+    }
+
     /// Map both signs of the intersection, preserving open bodies during structural substitutions.
     pub(super) fn apply_type_mapping_impl<'a>(
         self,

@@ -279,6 +279,30 @@ impl<'db> Type<'db> {
         // establish that priority conditionally.
         let reflected_priority = reflected_method_priority(db, env, left_ty, right_ty);
 
+        // `Any & Array` is assignable to every parameter type, but the operand is still an `Array`
+        // at runtime. A left-hand method that does not accept an `Array` returns `NotImplemented`
+        // for it, so that Python calls the reflected method of the right-hand operand.
+        let known_right_ty = match right_ty {
+            Type::Intersection(intersection) => intersection.without_dynamic_elements(db, env),
+            _ => None,
+        };
+        let call_on_left_instance = || {
+            let call = |right_ty| {
+                left_ty.try_call_dunder_with_policy(
+                    db,
+                    env,
+                    op.dunder(),
+                    &mut CallArguments::positional([right_ty]),
+                    TypeContext::default(),
+                    policy,
+                )
+            };
+            if let Some(known_right_ty) = known_right_ty {
+                call(known_right_ty)?;
+            }
+            call(right_ty)
+        };
+
         let left_class = left_ty.to_meta_type(db, env);
         let right_class = right_ty.to_meta_type(db, env);
         if reflected_priority != ReflectedMethodPriority::Never {
@@ -301,28 +325,10 @@ impl<'db> Type<'db> {
                 );
 
                 if reflected_priority == ReflectedMethodPriority::Definitely {
-                    return Ok(call_on_right_instance.or_else(|_| {
-                        left_ty.try_call_dunder_with_policy(
-                            db,
-                            env,
-                            op.dunder(),
-                            &mut CallArguments::positional([right_ty]),
-                            TypeContext::default(),
-                            policy,
-                        )
-                    })?);
+                    return Ok(call_on_right_instance.or_else(|_| call_on_left_instance())?);
                 }
 
-                let call_on_left_instance = left_ty.try_call_dunder_with_policy(
-                    db,
-                    env,
-                    op.dunder(),
-                    &mut CallArguments::positional([right_ty]),
-                    TypeContext::default(),
-                    policy,
-                );
-
-                return match (call_on_right_instance, call_on_left_instance) {
+                return match (call_on_right_instance, call_on_left_instance()) {
                     (Ok(right_bindings), Ok(left_bindings)) => {
                         let callable_type = UnionType::from_two_elements(
                             db,
@@ -341,16 +347,7 @@ impl<'db> Type<'db> {
             }
         }
 
-        let call_on_left_instance = left_ty.try_call_dunder_with_policy(
-            db,
-            env,
-            op.dunder(),
-            &mut CallArguments::positional([right_ty]),
-            TypeContext::default(),
-            policy,
-        );
-
-        call_on_left_instance.or_else(|_| {
+        call_on_left_instance().or_else(|_| {
             if left_ty == right_ty {
                 Err(CallBinOpError::NotSupported)
             } else {
