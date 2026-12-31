@@ -5785,6 +5785,39 @@ def function():
         pass
 ```
 
+The definition outside of the block doesn't have to be an assignment. We don't look at what it is,
+so the name is also exempt if both definitions are functions:
+
+`other_definitions.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    cached_property = None
+    dumps = None
+    JSONEncoder = None
+
+    from json import loads
+else:
+    from functools import cached_property
+
+    def dumps(value: object) -> str: ...
+
+    class JSONEncoder: ...
+
+    def loads(text: str) -> object: ...
+
+if cached_property:  # ok
+    pass
+if dumps:  # ok
+    pass
+if JSONEncoder:  # ok
+    pass
+if loads:  # ok
+    pass
+```
+
 This also applies to names that are imported from another module:
 
 `uses_compat.py`:
@@ -5951,23 +5984,6 @@ from compat import ssl
 if ssl and ssl.create_default_context:  # error: [redundant-condition] "Function `create_default_context` is always truthy"
     pass
 if ssl.HAS_SNI is None:  # error: [redundant-condition-strict] "Condition `ssl.HAS_SNI is None` is always false"
-    pass
-```
-
-We only look for assignments outside of the block, so a name that is imported there isn't exempt:
-
-`imported.py`:
-
-```py
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    cached_property = None
-else:
-    from functools import cached_property
-
-# TODO: This condition is true at runtime, so it shouldn't be reported.
-if cached_property:  # error: [redundant-condition] "`None` is always falsy"
     pass
 ```
 
