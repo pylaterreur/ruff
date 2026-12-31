@@ -5764,6 +5764,27 @@ if dumps is None:  # ok
     pass
 ```
 
+A declaration without a value is enough in the block, and the assignment can have an annotation:
+
+`declarations.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    timeout: int
+    retries = 1
+else:
+    timeout = None
+    retries: int | None = None
+
+def function():
+    if timeout is None:  # ok
+        pass
+    if retries is None:  # ok
+        pass
+```
+
 This also applies to names that are imported from another module:
 
 `uses_compat.py`:
@@ -5810,6 +5831,9 @@ if TYPE_CHECKING:
     from json import JSONDecoder
 
 def __getattr__(name: str): ...
+def function():
+    if JSONDecoder is None:  # error: [redundant-condition-strict] "Condition `JSONDecoder is None` is always false"
+        pass
 ```
 
 `uses_lazy.py`:
@@ -5818,6 +5842,132 @@ def __getattr__(name: str): ...
 from lazy import JSONDecoder
 
 if JSONDecoder is None:  # error: [redundant-condition-strict] "Condition `JSONDecoder is None` is always false"
+    pass
+```
+
+The exemption also applies to another name for the same value, but not to a value that is computed
+from it:
+
+`computed.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    limit = 1
+
+    def pairs(names: list[str], sizes: list[int]) -> list[tuple[str, int]]: ...
+
+else:
+    limit = None
+    pairs = zip
+
+maximum = limit
+if maximum is None:  # ok
+    pass
+annotated: int = limit
+if annotated is None:  # ok
+    pass
+named_again = (named := limit)
+if named is None:  # ok
+    pass
+if named_again is None:  # ok
+    pass
+
+previous = 0
+for _ in range(2):
+    if previous is None:  # ok
+        pass
+    previous = limit
+
+current = 0
+
+def update() -> None:
+    global current
+    current = limit
+
+if current is None:  # ok
+    pass
+
+def read(size: int) -> tuple[bytes, int]:
+    return b"", size
+
+result = read(limit if limit is not None else 0)
+if result:  # error: [redundant-condition] "Object of type `tuple[bytes, int]` is always truthy"
+    pass
+fallback = read(limit or 0) or None
+if fallback:  # error: [redundant-condition] "Object of type `tuple[bytes, int]` is always truthy"
+    pass
+
+for name, size in pairs(["a"], [1]):
+    if name.isdigit:  # error: [redundant-condition] "Method `str.isdigit` is always truthy: Did you mean to call this method?"
+        pass
+```
+
+A test of the name can also have another result at runtime, and so can a value that this test
+selects:
+
+`selected.py`:
+
+```py
+from compat import limit, loads, ssl
+
+HAS_SSL = ssl is not None
+if HAS_SSL:  # ok
+    pass
+missing = not loads
+if missing:  # ok
+    pass
+has_limit = isinstance(limit, int)
+if has_limit:  # ok
+    pass
+
+parse = loads if loads else None
+if parse:  # ok
+    pass
+timeout = 10 if limit is not None else None
+if timeout is None:  # ok
+    pass
+fallback = loads or None
+if fallback:  # ok
+    pass
+
+def function(double: bool):
+    size = 2 if double else limit
+    if size is None:  # ok
+        pass
+    count = limit if double else 1
+    if count is None:  # ok
+        pass
+```
+
+The attributes of the other value don't matter, because `None` has none of them:
+
+`attributes.py`:
+
+```py
+from compat import ssl
+
+if ssl and ssl.create_default_context:  # error: [redundant-condition] "Function `create_default_context` is always truthy"
+    pass
+if ssl.HAS_SNI is None:  # error: [redundant-condition-strict] "Condition `ssl.HAS_SNI is None` is always false"
+    pass
+```
+
+We only look for assignments outside of the block, so a name that is imported there isn't exempt:
+
+`imported.py`:
+
+```py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    cached_property = None
+else:
+    from functools import cached_property
+
+# TODO: This condition is true at runtime, so it shouldn't be reported.
+if cached_property:  # error: [redundant-condition] "`None` is always falsy"
     pass
 ```
 
