@@ -267,14 +267,21 @@ impl RedundantConditionContext {
             | ast::Expr::Slice(_)
             | ast::Expr::Starred(_)
             | ast::Expr::IpyEscapeCommand(_)
-            | ast::Expr::Compare(_) => any_over_expr(condition.expression, |expression| {
-                is_special_cased_condition_expression(
+            | ast::Expr::Compare(_) => {
+                any_over_expr(condition.expression, |expression| {
+                    is_special_cased_condition_expression(
+                        builder.db(),
+                        builder.program_file(),
+                        expression,
+                        |expr| builder.expression_type(expr),
+                    )
+                }) || tests_type_checking_alternative(
                     builder.db(),
                     builder.program_file(),
-                    expression,
-                    |expr| builder.expression_type(expr),
+                    condition.expression,
+                    &mut |expr| builder.expression_type(expr),
                 )
-            }),
+            }
         }
     }
 
@@ -475,6 +482,7 @@ fn place_condition_definition_info<'db>(
 pub(super) struct ConditionDefinitionInfo<'db> {
     provenance: Provenance<'db>,
     contains_special_cased_condition: bool,
+    has_type_checking_alternative: bool,
 }
 
 impl<'db> ConditionDefinitionInfo<'db> {
@@ -485,6 +493,7 @@ impl<'db> ConditionDefinitionInfo<'db> {
     fn merge(&mut self, other: Self) {
         self.provenance = self.provenance.or(other.provenance);
         self.contains_special_cased_condition |= other.contains_special_cased_condition;
+        self.has_type_checking_alternative |= other.has_type_checking_alternative;
     }
 
     /// Only imports can resolve to another definition. For other bindings, the guard query
@@ -498,9 +507,12 @@ impl<'db> ConditionDefinitionInfo<'db> {
                 contains_special_cased_condition: definition_contains_special_cased_condition(
                     db, definition,
                 ),
+                has_type_checking_alternative: definition_depends_on_type_checking_alternative(
+                    db, definition,
+                ),
             }
         };
-        info.contains_special_cased_condition |=
+        info.has_type_checking_alternative |=
             has_type_checking_alternative(db, definition.scope(db), definition.place(db))
                 && is_in_type_checking_block(db, definition);
         info
@@ -527,8 +539,12 @@ impl<'db> ConditionDefinitionInfo<'db> {
         let contains_special_cased_condition = definitions
             .iter()
             .filter_map(ResolvedDefinition::definition)
+            .any(|definition| definition_contains_special_cased_condition(db, definition));
+        let has_type_checking_alternative = definitions
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
             .any(|definition| {
-                definition_contains_special_cased_condition(db, definition)
+                definition_depends_on_type_checking_alternative(db, definition)
                     || has_type_checking_alternative(db, definition.scope(db), definition.place(db))
             });
 
@@ -543,6 +559,7 @@ impl<'db> ConditionDefinitionInfo<'db> {
         Self {
             provenance,
             contains_special_cased_condition,
+            has_type_checking_alternative,
         }
     }
 }
@@ -842,6 +859,108 @@ fn definition_contains_special_cased_condition<'db>(
                     .get_or_insert_with(|| infer_definition_types(db, definition))
                     .expression_type(expr)
             }
+        })
+    })
+}
+
+/// Whether `test` involves a place that has a `TYPE_CHECKING` alternative.
+///
+/// This ignores the objects of attributes. In `if ssl.SSLContext`, the other value of `ssl` has
+/// either no such attribute, or an equivalent one.
+fn tests_type_checking_alternative<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    test: &ast::Expr,
+    expression_type: &mut dyn FnMut(&ast::Expr) -> Type<'db>,
+) -> bool {
+    let mut is_object = false;
+    any_over_expr(test, |expression| {
+        // The object of an attribute is visited right after the attribute.
+        let is_object = std::mem::replace(&mut is_object, expression.is_attribute_expr());
+        !is_object
+            && condition_definition_info(db, file, expression, &mut *expression_type)
+                .has_type_checking_alternative
+    })
+}
+
+/// Whether the value of `expression` depends on a place that has a `TYPE_CHECKING` alternative.
+///
+/// This is the case for the place itself, for a test of it, and for a value that such a test
+/// selects, as in `ssl.SSLContext if ssl else None`. Other expressions, such as a call that receives
+/// the place as an argument, normally have an equivalent value at runtime.
+fn depends_on_type_checking_alternative<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    expression: &ast::Expr,
+    expression_type: &mut dyn FnMut(&ast::Expr) -> Type<'db>,
+) -> bool {
+    let mut depends = |expression: &ast::Expr| {
+        depends_on_type_checking_alternative(db, file, expression, &mut *expression_type)
+    };
+    match expression {
+        ast::Expr::If(ast::ExprIf {
+            test, body, orelse, ..
+        }) => {
+            depends(body)
+                || depends(orelse)
+                || tests_type_checking_alternative(db, file, test, expression_type)
+        }
+        ast::Expr::BoolOp(ast::ExprBoolOp { values, .. }) => values.iter().any(depends),
+        ast::Expr::Named(ast::ExprNamed { value, .. }) => depends(value),
+        _ if expression_type(expression).is_bool_literal() => {
+            tests_type_checking_alternative(db, file, expression, expression_type)
+        }
+        _ => {
+            condition_definition_info(db, file, expression, expression_type)
+                .has_type_checking_alternative
+        }
+    }
+}
+
+/// Whether the value that a definition assigns depends on a place that has a `TYPE_CHECKING`
+/// alternative.
+#[salsa::tracked(
+    returns(copy),
+    cycle_initial = |_, _, _, _| false,
+    heap_size = ruff_memory_usage::heap_size
+)]
+fn definition_depends_on_type_checking_alternative<'db>(
+    db: &'db dyn Db,
+    definition: Definition<'db>,
+) -> bool {
+    let module = parsed_module(db, definition.python_file(db)).load(db);
+    let program_file = definition.program_file(db);
+    let source = match definition.kind(db) {
+        DefinitionKind::Assignment(assignment) => Some(assignment.value(&module)),
+        DefinitionKind::AnnotatedAssignment(assignment) => assignment.value(&module),
+        DefinitionKind::NamedExpression(named) => Some(&*named.node(&module).value),
+        DefinitionKind::LoopHeader(header) => {
+            let use_def = use_def_map(db, definition.scope(db));
+            return use_def
+                .loop_header(header.loop_header_id())
+                .bindings_for_place(header.place())
+                .filter_map(|binding| use_def.definition(binding.binding()).definition())
+                .any(|source| {
+                    ConditionDefinitionInfo::from_binding(db, source).has_type_checking_alternative
+                });
+        }
+        DefinitionKind::NestedBindings(nested) => {
+            return nested
+                .visible_binding_sources(
+                    db,
+                    semantic_index(db, program_file),
+                    definition.file_scope(db),
+                )
+                .any(|bindings| {
+                    ConditionDefinitionInfo::from_bindings(db, bindings)
+                        .has_type_checking_alternative
+                });
+        }
+        _ => None,
+    };
+    source.is_some_and(|source| {
+        depends_on_type_checking_alternative(db, program_file, source, &mut |expr| {
+            infer_definition_types(db, definition).expression_type(expr)
         })
     })
 }
