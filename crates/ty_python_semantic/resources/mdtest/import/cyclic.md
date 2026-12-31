@@ -99,6 +99,124 @@ def bar() -> int:
     return foo()
 ```
 
+### Self-referential `from` import in the global scope
+
+A module can also import a name from itself in its global scope. The import reads the value that the
+name has at that point.
+
+`module.py`:
+
+```py
+def coinflip() -> bool:
+    return True
+
+class A: ...
+
+x = 1
+
+# TODO: should not be errors
+# error: [missing-module-member]
+# error: [missing-module-member]
+from module import A, x
+
+# TODO: should be `<class 'A'>`
+reveal_type(A)  # revealed: Unknown
+# TODO: should be `Literal[1]`
+reveal_type(x)  # revealed: Unknown
+
+x = "a"
+
+# TODO: should not be an error
+# error: [missing-module-member]
+from module import x
+
+# TODO: should be `Literal["a"]`
+reveal_type(x)  # revealed: Unknown
+
+if coinflip():
+    y = 1
+
+# TODO: should be a `possibly-missing-import` error
+# error: [missing-module-member]
+from module import y
+
+# TODO: this works at runtime, but looking up the public type of `A` can lead to a cycle if the
+# value of `x` is assigned to `A` later.
+# error: [missing-module-member]
+from module import A as x
+
+reveal_type(x)  # revealed: Unknown
+
+del A
+
+# error: [missing-module-member]
+from module import A
+```
+
+A name that is already bound takes precedence over a submodule of the same name.
+
+`package/__init__.py`:
+
+```py
+from .implementation import coinflip, helper, name
+
+# TODO: should not be an error
+# error: [missing-module-member]
+from . import helper, name
+
+# TODO: should be `def helper() -> int`
+reveal_type(helper)  # revealed: <module 'package.helper'>
+# TODO: should be `str`
+reveal_type(name)  # revealed: Unknown
+
+if coinflip():
+    from .implementation import possibly_bound
+
+from . import possibly_bound
+
+# TODO: should be `str | <module 'package.possibly_bound'>`
+reveal_type(possibly_bound)  # revealed: <module 'package.possibly_bound'>
+```
+
+`package/implementation.py`:
+
+```py
+name: str = "implementation"
+possibly_bound: str = "implementation"
+
+def coinflip() -> bool:
+    return True
+
+def helper() -> int:
+    return 1
+```
+
+`package/helper.py`:
+
+```py
+```
+
+`package/possibly_bound.py`:
+
+```py
+```
+
+Typeshed's `os/__init__.pyi` imports a submodule under a different name first.
+
+`renamed/__init__.py`:
+
+```py
+from . import submodule as _submodule
+
+submodule = _submodule
+reveal_type(submodule)  # revealed: <module 'renamed.submodule'>
+```
+
+`renamed/submodule.py`:
+
+```py
+```
+
 ### Normal self-referential import
 
 Some modules like `sys` in typeshed import themselves. Here, we make sure that this does not lead to
