@@ -1140,6 +1140,27 @@ def describe(value: int | str) -> None:
             print("something else")  # error: [unreachable-by-inference]
 ```
 
+## `non-overlapping-comparison` is enabled
+
+The opt-in `non-overlapping-comparison` rule can also report the reason why a block is unreachable.
+We don't report the block as well:
+
+```toml
+[rules]
+non-overlapping-comparison = "error"
+unreachable-by-inference = "error"
+```
+
+```py
+def run(command: str, verbose: bool) -> None:
+    if command == 1:  # error: [non-overlapping-comparison]
+        print("first command")  # ok
+    if verbose and not command != 1:  # error: [non-overlapping-comparison]
+        print("first command")  # ok
+    if command is None:
+        print("no command")  # error: [unreachable-by-inference]
+```
+
 ## Terminal statements
 
 Code after a `return`, `raise`, `break`, or `continue` statement is unreachable whatever the types

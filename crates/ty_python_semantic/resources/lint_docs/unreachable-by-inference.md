@@ -85,8 +85,8 @@ class Reader:
 ## Interaction with other rules
 
 `redundant-condition` and `redundant-condition-strict` report conditions that are always true or
-always false. If one of these rules reports the condition that makes some code unreachable, this
-rule does not report the code as well.
+always false, and `non-overlapping-comparison` reports comparisons that are. If one of these rules
+reports the condition that makes some code unreachable, this rule does not report the code as well.
 
 This rule does not report code that is unreachable whatever the types are, such as code after a
 `return`, `raise`, `break`, or `continue` statement.

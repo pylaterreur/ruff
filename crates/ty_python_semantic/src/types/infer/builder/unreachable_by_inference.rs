@@ -166,8 +166,8 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         }
     }
 
-    /// The truthiness of `condition`, assuming that literal operands and operands that depend on
-    /// an untrusted value can be both true and false.
+    /// The truthiness of `condition`, assuming that literal operands, operands that depend on an
+    /// untrusted value, and comparisons that another rule reports can be both true and false.
     fn trusted_truthiness(&self, condition: &ast::Expr) -> Truthiness {
         match condition {
             ast::Expr::BoolOp(ast::ExprBoolOp { op, values, .. }) => {
@@ -187,6 +187,9 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
             ast::Expr::BooleanLiteral(_)
             | ast::Expr::NoneLiteral(_)
             | ast::Expr::NumberLiteral(_) => Truthiness::Ambiguous,
+            ast::Expr::Compare(compare) if self.reports_non_overlapping_comparison(compare) => {
+                Truthiness::Ambiguous
+            }
             _ if self.depends_on_untrusted_value(condition) => Truthiness::Ambiguous,
             _ => self.expression_truthiness(condition, ExpressionContext::Condition),
         }
