@@ -1490,12 +1490,8 @@ impl<'db> UseDefMap<'db> {
 
     pub(crate) fn is_range_in_type_checking_block(&self, range: TextRange) -> bool {
         self.reachability
-            .ranges
-            .iter()
-            .take_while(|(entry_range, _)| entry_range.start() <= range.start())
-            .any(|&(entry_range, block)| {
-                block.in_type_checking_block && entry_range.contains_range(range)
-            })
+            .ranges_containing(range)
+            .any(|info| info.in_type_checking_block)
     }
 
     /// Return `true` if `node` is one of the tests recorded in

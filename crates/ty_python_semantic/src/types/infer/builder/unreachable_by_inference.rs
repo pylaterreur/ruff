@@ -17,23 +17,27 @@
 //! We call the blocks that are unreachable for the same reason a region, and only report the first
 //! statement of each region.
 
+use ruff_db::parsed::parsed_module;
 use ruff_db::source::source_text;
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::{self as ast, AnyNodeRef, find_node::covering_node, helpers::any_over_expr};
 use ruff_text_size::{Ranged, TextRange};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use ty_python_core::Truthiness;
-use ty_python_core::definition::DefinitionKind;
+use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::expression::{Expression, ExpressionContext};
 use ty_python_core::place::PlaceExpr;
 use ty_python_core::predicate::{PredicateNode, ScopedPredicateId};
+use ty_python_core::scope::ScopeId;
+use ty_python_core::symbol::ScopedSymbolId;
+use ty_python_core::{Truthiness, place_table, semantic_index};
 
 use super::TypeInferenceBuilder;
 use super::suspicious_conditions::{
     SuiteExitKind, first_nontrivial_statement, is_special_cased_condition_expression,
     suite_ends_with_exit,
 };
+use crate::Db;
 use crate::diagnostic::LintEnabled;
 use crate::place_load::{PlaceLoadMode, PlaceLoadResolver, PlaceLoadSourceKind};
 use crate::reachability::{evaluate_reachability_with_cache, unreachability_cause};
@@ -206,7 +210,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                 }
                 ast::Expr::Name(name) => {
                     name.ctx.is_load()
-                        && (self.is_defined_for_type_checking(name)
+                        && (self.has_untrusted_definition(name)
                             || self.is_exact_value(ty) && !self.is_narrowed_by_test(name, ty))
                 }
                 ast::Expr::Attribute(attribute) => {
@@ -237,30 +241,16 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         })
     }
 
-    /// Whether the variable `name` is defined in an `if TYPE_CHECKING` block.
-    ///
-    /// It can have another value at runtime, for example:
-    ///
-    /// ```python
-    /// if TYPE_CHECKING:
-    ///     import ssl
-    /// else:
-    ///     ssl = None
-    /// ```
-    fn is_defined_for_type_checking(&self, name: &ast::ExprName) -> bool {
+    /// Whether the variable `name` has a definition that [`is_untrusted_definition`] selects.
+    fn has_untrusted_definition(&self, name: &ast::ExprName) -> bool {
         let db = self.db();
         self.index
             .visible_ancestor_scopes(self.scope().file_scope_id(db))
-            .map(|(scope, _)| find_symbol_in_scope(db, self.index.scope_id(scope), &name.id))
-            .find(|definitions| !definitions.is_empty())
-            .into_iter()
-            .flatten()
-            .any(|definition| {
-                self.index.is_in_type_checking_block(
-                    definition.file_scope(db),
-                    definition.kind(db).target_range(self.module()),
-                )
+            .find_map(|(scope, _)| {
+                let symbol = self.index.place_table(scope).symbol_id(&name.id)?;
+                symbol_has_untrusted_definition(db, self.index.scope_id(scope), symbol)
             })
+            .unwrap_or(false)
     }
 
     /// Whether `ty` only contains `None`, the empty tuple, and literals that don't come from an
@@ -426,6 +416,46 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
             | PredicateNode::StarImportPlaceholder(_) => return None,
         })
     }
+}
+
+/// Whether a definition of `symbol` in `scope` is untrusted, or `None` if it has no visible
+/// definition in this scope.
+///
+/// Every condition that mentions a variable needs this, and a variable can have many definitions.
+#[salsa::tracked(returns(copy), heap_size = ruff_memory_usage::heap_size)]
+fn symbol_has_untrusted_definition<'db>(
+    db: &'db dyn Db,
+    scope: ScopeId<'db>,
+    symbol: ScopedSymbolId,
+) -> Option<bool> {
+    let name = place_table(db, scope).symbol(symbol).name();
+    let definitions = find_symbol_in_scope(db, scope, name);
+    if definitions.is_empty() {
+        return None;
+    }
+    Some(
+        definitions
+            .into_iter()
+            .any(|definition| is_untrusted_definition(db, definition)),
+    )
+}
+
+/// Whether `definition` shows that a variable can have a value that its type excludes.
+///
+/// A definition in an `if TYPE_CHECKING` block can have an alternative that ty ignores:
+///
+/// ```python
+/// if TYPE_CHECKING:
+///     import ssl
+/// else:
+///     ssl = None
+/// ```
+fn is_untrusted_definition<'db>(db: &'db dyn Db, definition: Definition<'db>) -> bool {
+    let module = parsed_module(db, definition.python_file(db)).load(db);
+    semantic_index(db, definition.program_file(db)).is_in_type_checking_block(
+        definition.file_scope(db),
+        definition.kind(db).target_range(&module),
+    )
 }
 
 /// Finds the unreachable regions in one scope.
