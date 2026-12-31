@@ -1348,6 +1348,38 @@ reveal_type(value)  # revealed: Literal[1, "reachable"]
 value.bit_count()  # error: [missing-union-attribute]
 ```
 
+The same applies if the invalid call is awaited, or if another member of a union never returns:
+
+```py
+from typing import NoReturn
+
+class AsyncExample:
+    @overload
+    async def method(self: str) -> None: ...
+    @overload
+    async def method(self: bytes) -> None: ...
+    async def method(self: AsyncExample | str | bytes) -> None:
+        pass
+
+class Stop:
+    def method(self) -> NoReturn:
+        raise RuntimeError
+
+async def awaited(flag: bool):
+    value = 1
+    if flag:
+        value = "reachable"
+        await AsyncExample().method()  # error: [no-matching-overload]
+    reveal_type(value)  # revealed: Literal[1, "reachable"]
+
+def union(flag: bool, receiver: Example | Stop):
+    value = 1
+    if flag:
+        value = "reachable"
+        receiver.method()  # error: [no-matching-overload]
+    reveal_type(value)  # revealed: Literal[1, "reachable"]
+```
+
 ### Possibly unresolved diagnostics
 
 If the codepath on which a variable is not defined eventually returns `Never`, use of the variable

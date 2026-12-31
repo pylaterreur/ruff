@@ -2084,11 +2084,16 @@ pub(crate) fn is_non_terminal_call<'db>(
     let mut all_overloads_return_never = true;
     let mut any_overload_is_generic = false;
 
-    for overload in callables.signatures(db) {
-        let returns_never = overload.return_ty.is_equivalent_to(db, env, Type::Never);
-        no_overloads_return_never &= !returns_never;
-        all_overloads_return_never &= returns_never;
-        any_overload_is_generic |= overload.return_ty.has_typevar(db, env);
+    for callable in &callables {
+        let overloads = &callable.signatures(db).overloads;
+        all_overloads_return_never &= !overloads.is_empty();
+
+        for overload in overloads {
+            let returns_never = overload.return_ty.is_equivalent_to(db, env, Type::Never);
+            no_overloads_return_never &= !returns_never;
+            all_overloads_return_never &= returns_never;
+            any_overload_is_generic |= overload.return_ty.has_typevar(db, env);
+        }
     }
 
     if no_overloads_return_never && !any_overload_is_generic && !is_await {
