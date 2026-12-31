@@ -612,19 +612,27 @@ impl<'db> OverlapChecker<'_, 'db> {
             MatchKind::Inequality => &["__ne__", "__eq__"],
             MatchKind::Identity => &[],
         };
-        methods.iter().any(|name| {
-            has_custom_method(
-                self.db,
-                self.env,
-                class,
-                name,
+        // `OrderedDict` and `Counter` objects are only equal to other mappings, and a `deque` only to
+        // other `deque`s. The other classes in `collections` with an `__eq__` method, `UserList` and
+        // `UserString`, can be equal to a `list` or `str` that they don't inherit from.
+        let modules: &[KnownModule] =
+            if inherits_from_any(self.db, class, &[KnownClass::Dict, KnownClass::Deque]) {
+                &[
+                    KnownModule::Builtins,
+                    KnownModule::Collections,
+                    KnownModule::CollectionsAbcInternal,
+                    KnownModule::Typing,
+                ]
+            } else {
                 &[
                     KnownModule::Builtins,
                     KnownModule::CollectionsAbcInternal,
                     KnownModule::Typing,
-                ],
-            )
-        })
+                ]
+            };
+        methods
+            .iter()
+            .any(|name| has_custom_method(self.db, self.env, class, name, modules))
     }
 }
 
